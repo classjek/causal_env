@@ -77,7 +77,7 @@ def environment_to_dot(env: Environment) -> str:
         lines.append(f"  {src} -> {dst};")
 
     equations = [_equation(i, env.mechanisms[i]) for i in range(n)]
-    legend = "\\l".join(equations + ["", "All values clipped to [0, k-1]."]) + "\\l"
+    legend = "\\l".join(equations + ["", f"All values clipped to [-{env.config.k}, {env.config.k}]."]) + "\\l"
     lines.append(f'  legend [shape=box, style=dashed, label="{legend}"];')
 
     lines.append("}")
