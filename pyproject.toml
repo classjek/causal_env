@@ -1,0 +1,13 @@
+[project]
+name = "causalexp"
+version = "0.1.0"
+description = "Causal environment generation experiment"
+authors = [
+    { name = "classjek", email = "jekoniak13@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "litellm>=1.108.0",
+    "mcp>=2.3.0",
+    "numpy",
+]
