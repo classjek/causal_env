@@ -10,4 +10,5 @@ dependencies = [
     "litellm>=1.108.0",
     "mcp>=2.3.0",
     "numpy",
+    "z3-solver>=5.3.3.0",
 ]

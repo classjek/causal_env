@@ -10,7 +10,7 @@ else:
     seed = DEFAULT_SEED
     
 
-example = EnvConfig(n=2, k=7, q=4, edge_prob=0.35, max_parents=1, max_lever_parents=2, coef_range=5, seed=seed)
+example = EnvConfig(n=2, k=6, q=3, edge_prob=0.35, max_parents=1, max_lever_parents=2, coef_range=5, seed=seed)
 ex_env = generate_bidirectional_environment(example)
 
 draw(ex_env, "ex_env.png")
