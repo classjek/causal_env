@@ -16,7 +16,7 @@ class EnvConfig:
 
 @dataclass(frozen=True)
 class Term:                 # one monomial of g_i
-    coef: int
+    coef: float
     levers: tuple[int, ...]
     vars: tuple[int, ...]
 
@@ -37,8 +37,8 @@ def generate_environment(config: EnvConfig) -> Environment:
         raise ValueError("need 1<=max_lever_parents<=q")
     rng = np.random.default_rng(c.seed)      # all randomness comes from the seed
  
-    def coef() -> int: # nonzero integer in [-coef_range, coef_range]
-        return int(rng.integers(1, c.coef_range + 1) * rng.choice([-1, 1]))
+    def coef() -> float: # real number in [-coef_range, coef_range], rounded to 2 decimal places
+        return round(float(rng.uniform(-c.coef_range, c.coef_range)), 2)
  
     # A random order of the variables. A variable may only depend on variables
     # earlier in this order, so the graph over variables is acyclic by construction.
@@ -67,7 +67,7 @@ def generate_environment(config: EnvConfig) -> Environment:
 
         # 4. One term per source: coef * (one random lever from the pool) * (that source).
         terms = [Term(coef(), (int(rng.choice(lever_pool)),), (s,)) for s in sources]
-
+        
         # 5. Direct lever effects: each lever in the pool is a candidate with
         #    probability edge_prob.
         terms += [Term(coef(), (a,), ()) for a in lever_pool if rng.random() < c.edge_prob]
@@ -75,15 +75,16 @@ def generate_environment(config: EnvConfig) -> Environment:
         mechanisms[i] = tuple(terms)
  
     # Start state: each variable uniform on [-k,k]
-    start = tuple(int(x) for x in rng.integers(-c.k, c.k+1, c.n))
+    start = tuple(float(x) for x in rng.integers(-c.coef_range, c.coef_range+1, c.n))
+    # start = tuple(float(x) for x in rng.integers(-c.k, c.k+1, c.n))
     return Environment(c, order, tuple(mechanisms), start)
 
 
-def step(env: Environment, state: tuple[int, ...], levers: tuple[int, ...]) -> tuple[int, ...]:
+def step(env: Environment, state: tuple[float, ...], levers: tuple[float, ...]) -> tuple[float, ...]:
     k = env.config.k
-    new = [0] * env.config.n
+    new = [0.0] * env.config.n
     for i in env.order:
-        g = 0
+        g = 0.0
         for term in env.mechanisms[i]:
             val = term.coef
             for l in term.levers:
@@ -91,7 +92,8 @@ def step(env: Environment, state: tuple[int, ...], levers: tuple[int, ...]) -> t
             for j in term.vars:
                 val *= state[i] if j == i else new[j]   # self: previous value; other: already-updated value
             g += val
-        new[i] = max(-k, min(k, state[i] + g))
+        # round to get rid of flop noise
+        new[i] = round(max(-k, min(k, state[i] + g)), 12)
     return tuple(new)
 
 
@@ -156,6 +158,7 @@ def generate_bidirectional_environment(config: EnvConfig, max_tries: int = 10000
         if is_bidirectional(env):
             return env
     raise RuntimeError(f"no bidirectional environment found in {max_tries} tries")
+
 
 class Episode:
     """The agent's only handle. Wraps env and step so the agent can only

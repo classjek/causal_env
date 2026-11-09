@@ -1,6 +1,8 @@
-from experiment import EnvConfig, generate_environment, generate_bidirectional_environment, Episode
+from experiment import EnvConfig, generate_environment, Episode
+from oracle import enum_models
 from visualize import draw
 import sys
+import time 
 
 DEFAULT_SEED = 87
 
@@ -10,15 +12,21 @@ else:
     seed = DEFAULT_SEED
     
 
-example = EnvConfig(n=2, k=6, q=3, edge_prob=0.35, max_parents=1, max_lever_parents=2, coef_range=5, seed=seed)
-ex_env = generate_bidirectional_environment(example)
+example = EnvConfig(n=2, k=100.0, q=3, edge_prob=0.35, max_parents=1, max_lever_parents=2, coef_range=3.0, seed=seed)
+ex_env = generate_environment(example)
 
 draw(ex_env, "ex_env.png")
 
-ep = Episode(ex_env, budget=20)
+ep = Episode(ex_env, budget=10)
 print(f"Starting state: {ep.state}")
 
 while(ep.budget - ep.steps_used > 0): 
     user_name = input("Next step: ")
     ep.act(tuple(map(int, user_name.split(","))))
     print(ep.history[-1][0], " -> ", ep.history[-1][1], f"Remaining budget: {ep.budget - ep.steps_used}")
+
+num_m = 100
+start = time.time()
+models = enum_models(ep, num_m)
+print(f"Time to enumerate {num_m} satisfying models: {time.time() - start:.2f}s")
+

@@ -27,7 +27,7 @@ def genAllConstraints(ep: Episode):
     cr = env.config.coef_range
 
     # Generate matrices of each coefficients
-    X = [ [ [ Int("x_%s_%s_%s" % (i, j, k)) for k in range(q) ] for j in range(n+1) ] for i in range(n) ]
+    X = [ [ [ Real("x_%s_%s_%s" % (i, j, k)) for k in range(q) ] for j in range(n+1) ] for i in range(n) ]
 
     # Add constraints restricting coefficients to [-k,k]
     allConstraints.append([And(-cr <= X[i][j][k], X[i][j][k] <= cr) for i in range(n) for j in range(n+1) for k in range(q)])
@@ -40,7 +40,7 @@ def genAllConstraints(ep: Episode):
 
     return X, allConstraints
 
-def enum_models(ep: Episode):
+def enum_models(ep: Episode, num_m: int):
     n = ep.env.config.n
     q = ep.env.config.q
     X, constraints = genAllConstraints(ep)
@@ -50,13 +50,13 @@ def enum_models(ep: Episode):
         s.add(*group)
 
     models = []
-    for _ in range(1000):
+    for _ in range(num_m):
         if s.check() == sat:
             m = s.model()
             models.append(m)
             s.add(Or(*[X[i][j][k] != m[X[i][j][k]] for i in range(n) for j in range(n+1) for k in range(q)]))
         else:
-            print("Found all possible models")
+            print(f"Found {num_m} possible models")
             break
 
     return models
