@@ -169,14 +169,13 @@ class Episode:
         self.state = env.start
         self.budget = budget
         self.steps_used = 0
-        self.history: list[tuple[tuple[int, ...], tuple[int, ...], str]] = []  # (levers, resulting state, notes at that step)
-        self.notes = ""  # the agent's own scratchpad; only this carries forward between turns
+        self.history: list[tuple[tuple[int, ...], tuple[float, ...]]] = []  # (levers, resulting state)
 
-    def act(self, levers: tuple[int, ...]) -> tuple[int, ...]:
+    def act(self, levers: tuple[int, ...]) -> tuple[float, ...]:
         if self.steps_used >= self.budget:
             raise RuntimeError("budget exhausted")
         self.state = step(self.env, self.state, levers)
         self.steps_used += 1
-        self.history.append((levers, self.state, self.notes))
+        self.history.append((levers, self.state))
         return self.state
 

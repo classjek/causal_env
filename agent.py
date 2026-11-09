@@ -16,8 +16,6 @@ Turning a lever off does not undo its past effects or restore any earlier values
 
 You have a limited number of actions; remaining count is shown each step. Use them deliberately.
 
-You won't see your full action history, only your own notes. Use the notes field to record what you learn, or it's lost.
-
 When done, you'll be asked causal questions about the system."""
 
 # make formal query language and give that in instruction
@@ -47,7 +45,7 @@ def _build_tool(q: int) -> dict:
         "type": "function",
         "function": {
             "name": "act",
-            "description": "Set the levers for the next step and record your notes.",
+            "description": "Set the levers for the next step.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -58,24 +56,20 @@ def _build_tool(q: int) -> dict:
                         "maxItems": q,
                         "description": f"Exactly {q} values, one per lever (0 = off, 1 = on), in lever index order.",
                     },
-                    "notes": {
-                        "type": "string",
-                        "description": "Your running notes: what you just learned and your plan. Replaces your previous notes entirely.",
-                    },
                 },
-                "required": ["levers", "notes"],
+                "required": ["levers"],
             },
         },
     }
 
 
-def _observation(episode: Episode) -> str:
+def _initial_observation(episode: Episode) -> str:
+    return f"Remaining actions: {episode.budget}\nCurrent state: {list(episode.state)}"
+
+
+def _result_observation(episode: Episode) -> str:
     remaining = episode.budget - episode.steps_used
-    return (
-        f"Remaining actions: {remaining}\n"
-        f"Current state: {list(episode.state)}\n"
-        f"Your notes so far: {episode.notes or '(none yet)'}"
-    )
+    return f"New state: {list(episode.state)}\nRemaining actions: {remaining}"
 
 
 def _parse_levers(raw, q: int) -> tuple[int, ...]:
@@ -84,22 +78,23 @@ def _parse_levers(raw, q: int) -> tuple[int, ...]:
     return tuple(raw)
 
 
-def run_episode(env: Environment, budget: int, model: str = "claude-opus-4-8") -> Episode:
-    """Drive one episode to completion (or early stop) by calling `model` through LiteLLM."""
+def run_episode(env: Environment, budget: int, model: str = "claude-opus-4-8") -> tuple[Episode, list[dict]]:
+    """Drive one episode to completion (or early stop) by calling `model` through LiteLLM.
+    Returns the finished episode and the full message transcript (so `ask` can continue it)."""
     episode = Episode(env, budget)
     tool = _build_tool(env.config.q)
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": _initial_observation(episode)},
+    ]
 
     while episode.steps_used < episode.budget:
-        messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": _observation(episode)},
-        ]
         for _ in range(_MAX_RETRIES):
             response = litellm.completion(model=model, messages=messages, tools=[tool])
             message = response.choices[0].message
             calls = message.tool_calls or []
             if not calls:
-                return episode  # agent chose to stop experimenting early
+                return episode, messages  # agent chose to stop experimenting early
 
             call = calls[0]
             args = json.loads(call.function.arguments)
@@ -114,21 +109,23 @@ def run_episode(env: Environment, budget: int, model: str = "claude-opus-4-8") -
                 })
                 continue
 
-            episode.notes = args.get("notes", "")
             episode.act(levers)
+            messages.append(message.model_dump())
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": _result_observation(episode),
+            })
             break
         else:
             raise RuntimeError("model repeatedly returned malformed tool calls")
 
-    return episode
+    return episode, messages
 
 
-def ask(episode: Episode, question: str, model: str = "claude-opus-4-8") -> str:
-    """Manual stand-in for the oracle: ask the model a causal question using the
-    episode's own notes as context. No tools involved, just text in, text out."""
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Your notes from experimenting:\n{episode.notes}\n\nQuestion: {question}"},
-    ]
+def ask(messages: list[dict], question: str, model: str = "claude-opus-4-8") -> str:
+    """Continue the episode's own conversation to ask a causal question — the model
+    answers with the full real transcript as context, not a self-written summary."""
+    messages = messages + [{"role": "user", "content": question}]
     response = litellm.completion(model=model, messages=messages)
     return response.choices[0].message.content
