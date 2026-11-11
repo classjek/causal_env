@@ -12,7 +12,7 @@ else:
     seed = DEFAULT_SEED
     
 
-example = EnvConfig(n=2, k=100.0, q=3, edge_prob=0.35, max_parents=1, max_lever_parents=2, coef_range=3.0, seed=seed)
+example = EnvConfig(n=3, k=100.0, q=4, edge_prob=0.30, max_parents=1, max_lever_parents=2, coef_range=3.0, seed=seed)
 ex_env = generate_environment(example)
 
 draw(ex_env, "ex_env.png")

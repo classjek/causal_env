@@ -1,5 +1,6 @@
 from z3 import * 
 from experiment import Episode
+from query import AssociationQuery, LeverInterventionQuery, VariableInterventionQuery, CounterfactualQuery, AffectsQuery
 
 
 def addTransitionConstraints(X: list[list[list[ArithRef]]], S_t: list[int], l_t: list[int], S_tp1: list[int], vr: int, n: int, q: int): 
@@ -60,3 +61,46 @@ def enum_models(ep: Episode, num_m: int):
             break
 
     return models
+
+# bit of a tricky one
+# def EvalAssociational(ep: Episode, query: AssociationQuery, answer: float):
+#     n = ep.env.config.n
+#     q = ep.env.config.q
+#     X, constraints = genAllConstraints(ep)
+
+#     S = Solver()
+
+def evalLeverIntervention(ep: Episode, query: LeverInterventionQuery, answer: float):
+    n = ep.env.config.n
+    q = ep.env.config.q
+    X, constraints = genAllConstraints(ep)
+
+    # Add constraint representing the question and answer
+    S_t = query.state
+    l_t = query.levers
+    var = query.variable
+    S_tp1 = [None] * n
+
+    vr = ep.env.config.k
+
+    answer_constraints = []
+
+    # unknowns for the hypothetical next state
+    new = [Real(f"new_{i}") for i in range(n)]
+
+    for i in range(n): 
+        g_i = Sum(
+            [X[i][j][k] * l_t[k] * (S_t[i] if j == i else new[j]) for j in range(n) for k in range(q)]
+            + [X[i][n][k] * l_t[k] for k in range(q)]
+        )
+        raw = S_t[i] + g_i
+        clipped = If(raw < -vr, -vr, If(raw > vr, vr, raw))
+        answer_constraints.append(clipped == new[i])
+
+    S = Solver()
+    for group in constraints: 
+        S.add(*group)
+    S.add(*answer_constraints)
+    S.add(new[var] == answer)
+
+    return S.check() == sat
