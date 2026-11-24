@@ -2,7 +2,7 @@ from experiment import EnvConfig, generate_environment, Episode
 from visualize import draw
 import sys
 
-DEFAULT_SEED = 87
+DEFAULT_SEED = 87  # 599 is a good one
 P = 0.5  # probability any given variable is intervenable
 
 if (len(sys.argv) > 1):

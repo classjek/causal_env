@@ -1,5 +1,5 @@
 from experiment import EnvConfig, generate_environment
-from query import AssociationQuery, LeverInterventionQuery, VariableInterventionQuery, CounterfactualQuery, AffectsQuery, build_affects_query, build_association_query, build_counterfactual_query, build_lever_intervention_query, build_variable_intervention_query
+from query import AssociationQuery, VariableInterventionQuery, CounterfactualQuery, AffectsQuery, build_affects_query, build_association_query, build_counterfactual_query, build_variable_intervention_query
 from agent import run_episode, ask
 from visualize import draw
 import sys

@@ -1,4 +1,7 @@
-from dataclasses import dataclass 
+from dataclasses import dataclass
+
+from experiment import Environment
+
 
 @dataclass(frozen=True)
 class AssociationQuery:
@@ -7,53 +10,127 @@ class AssociationQuery:
     target_variable: int
     witnessed: bool = False
 
-    def __str__(self) -> str: 
-        return (f"Given that variable {self.observed_variable} happens to be {self.observed_value}, what would you expect variable {self.target_variable} to be?")
+    def __str__(self) -> str:
+        return (f"Given that variable {self.observed_variable} happens to be {self.observed_value}, "
+                f"what would you expect variable {self.target_variable} to be?")
+
 
 @dataclass(frozen=True)
-class LeverInterventionQuery: 
+class VariableInterventionQuery:
     state: tuple[float, ...]
-    levers: tuple[int, ...]
-    variable: int
-    witnessed: bool = False
-
-    def __str__(self) -> str: 
-        return (f"If the state is {self.state} and you set levers to {self.levers}, what does variable {self.variable} become?")
-
-@dataclass(frozen=True)
-class VariableInterventionQuery: 
-    state: tuple[float, ...]
-    forced_variable: int
-    forced_value: float
+    interventions: tuple[tuple[int, float], ...]  # (variable, forced value) pairs; need not be intervenable
     target_variable: int
 
-    def __str__(self) -> str: 
-        return (f"If variable {self.forced_variable} were forced to {self.forced_value} directly (ignoring its normal equation) while the state is {self.state}, what would variable {self.target_variable} become?")
+    def __str__(self) -> str:
+        forced = ", ".join(f"variable {v} to {x}" for v, x in self.interventions)
+        return (f"If you forced {forced} directly (ignoring normal equations) while the state is "
+                f"{self.state}, what would variable {self.target_variable} become?")
+
 
 @dataclass(frozen=True)
-class CounterfactualQuery: 
-    step: int
-    levers: tuple[int, ...]
-    variable: int
-    step_depth: int
+class CounterfactualQuery:
+    step: int                                      # the step whose action is hypothetically changed
+    interventions: tuple[tuple[int, float], ...]   # what you would have forced instead, at `step`
+    variable: int                                  # target variable
+    step_depth: int                                # how many steps after `step` the question is asked about
 
-    # possibly a bit unclear
-    def __str__(self) -> str: 
-        return (f"At step {self.step}, if you had set levers to {self.levers} instead of what you actually did, what would variable {self.variable} have become?")
+    def __str__(self) -> str:
+        forced = ", ".join(f"variable {v} to {x}" for v, x in self.interventions)
+        return (f"At step {self.step}, if you had forced {forced} instead of what you actually did, "
+                f"what would variable {self.variable} have become {self.step_depth} step(s) later?")
+
 
 @dataclass(frozen=True)
 class AffectsQuery:
-    cause_kind: str  # lever or variable
-    cause_index: int
-    effect: int
+    cause_variable: int
+    effect_variable: int
     witnessed: bool = False
 
     def __str__(self) -> str:
-        return (f"Does {self.cause_kind} {self.cause_index} affect variable {self.effect}?")
+        return f"Does variable {self.cause_variable} affect variable {self.effect_variable}?"
+
+
+def _graph_edges(env: Environment) -> dict[int, set[int]]:
+    """Forward adjacency of the per-step mechanism graph: j -> i whenever j (other than
+    i's own previous value) appears in a term of i's equation."""
+    edges: dict[int, set[int]] = {i: set() for i in range(env.config.n)}
+    for i, terms in enumerate(env.mechanisms):
+        for t in terms:
+            for j in t.vars:
+                if j != i:
+                    edges[j].add(i)
+    return edges
+
+
+def graph_distance(env: Environment, source: int, target: int) -> int | None:
+    """Shortest number of edges from source to target in env's mechanism graph, or
+    None if no directed path exists."""
+    if source == target:
+        return 0
+    edges = _graph_edges(env)
+    seen = {source}
+    frontier = [source]
+    dist = 0
+    while frontier:
+        dist += 1
+        nxt = []
+        for u in frontier:
+            for v in edges[u]:
+                if v == target:
+                    return dist
+                if v not in seen:
+                    seen.add(v)
+                    nxt.append(v)
+        frontier = nxt
+    return None
+
+
+def ancestors(env: Environment, v: int) -> set[int]:
+    """All variables with a directed path to v (not including v itself)."""
+    edges = _graph_edges(env)
+    reverse: dict[int, set[int]] = {i: set() for i in range(env.config.n)}
+    for u, vs in edges.items():
+        for w in vs:
+            reverse[w].add(u)
+    seen: set[int] = set()
+    frontier = [v]
+    while frontier:
+        u = frontier.pop()
+        for p in reverse[u]:
+            if p not in seen:
+                seen.add(p)
+                frontier.append(p)
+    return seen
+
+
+def confounding_class(env: Environment, x: int, y: int) -> str:
+    """Structural relationship between x and y, for interpreting an AssociationQuery(x, y):
+    'unrelated', 'causal' (directed path, no common ancestor), 'confound' (common ancestor,
+    no directed path), or 'both'."""
+    directed = graph_distance(env, x, y) is not None or graph_distance(env, y, x) is not None
+    common_cause = bool((ancestors(env, x) & ancestors(env, y)) - {x, y})
+    if directed and common_cause:
+        return "both"
+    if directed:
+        return "causal"
+    if common_cause:
+        return "confound"
+    return "unrelated"
 
 
 def _input_tuple(prompt: str, cast=float) -> tuple:
     return tuple(cast(x) for x in input(prompt).split(","))
+
+
+def _input_pairs(prompt: str) -> tuple[tuple[int, float], ...]:
+    raw = input(prompt).strip()
+    if not raw:
+        return ()
+    pairs = []
+    for chunk in raw.split(","):
+        idx, val = chunk.split(":")
+        pairs.append((int(idx), float(val)))
+    return tuple(pairs)
 
 
 def _input_bool(prompt: str) -> bool:
@@ -67,30 +144,22 @@ def build_association_query() -> AssociationQuery:
     return AssociationQuery(observed_variable, observed_value, target_variable)
 
 
-def build_lever_intervention_query() -> LeverInterventionQuery:
-    state = _input_tuple("State (comma-separated): ", float)
-    levers = _input_tuple("Levers (comma-separated): ", int)
-    variable = int(input("Target variable index: "))
-    return LeverInterventionQuery(state, levers, variable)
-
-
 def build_variable_intervention_query() -> VariableInterventionQuery:
     state = _input_tuple("State (comma-separated): ", float)
-    forced_variable = int(input("Forced variable index: "))
-    forced_value = float(input("Forced value: "))
+    interventions = _input_pairs("Interventions (idx:value, comma-separated): ")
     target_variable = int(input("Target variable index: "))
-    return VariableInterventionQuery(state, forced_variable, forced_value, target_variable)
+    return VariableInterventionQuery(state, interventions, target_variable)
 
 
 def build_counterfactual_query() -> CounterfactualQuery:
-    step = int(input("Step index: "))
-    levers = _input_tuple("Alternate levers (comma-separated): ", int)
+    step_idx = int(input("Step index being changed: "))
+    interventions = _input_pairs("Alternate interventions (idx:value, comma-separated): ")
     variable = int(input("Target variable index: "))
-    return CounterfactualQuery(step, levers, variable)
+    step_depth = int(input("Step depth (steps after the changed step): "))
+    return CounterfactualQuery(step_idx, interventions, variable, step_depth)
 
 
 def build_affects_query() -> AffectsQuery:
-    cause_kind = input("Cause kind (lever/variable): ").strip()
-    cause_index = int(input("Cause index: "))
-    effect = int(input("Effect variable index: "))
-    return AffectsQuery(cause_kind, cause_index, effect)
+    cause_variable = int(input("Cause variable index: "))
+    effect_variable = int(input("Effect variable index: "))
+    return AffectsQuery(cause_variable, effect_variable)

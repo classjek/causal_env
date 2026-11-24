@@ -1,6 +1,6 @@
 from z3 import * 
 from experiment import Episode
-from query import AssociationQuery, LeverInterventionQuery, VariableInterventionQuery, CounterfactualQuery, AffectsQuery
+from query import AssociationQuery, VariableInterventionQuery, CounterfactualQuery, AffectsQuery
 
 
 def addTransitionConstraints(X: list[list[list[ArithRef]]], S_t: list[int], l_t: list[int], S_tp1: list[int], vr: int, n: int, q: int): 

@@ -1,5 +1,4 @@
-from dataclasses import dataclass, replace
-from itertools import product
+from dataclasses import dataclass
 import numpy as np
 
 @dataclass(frozen=True)
@@ -119,69 +118,6 @@ def step(env: Environment, state: tuple[float, ...], interventions: dict[int, fl
         # round to get rid of flop noise
         new[i] = round(max(-k, min(k, state[i] + g)), 12)
     return tuple(new)
-
-
-def _bfs(adjacency: dict[tuple[int, ...], set[tuple[int, ...]]], start: tuple[int, ...]) -> set[tuple[int, ...]]:
-    seen = {start}
-    frontier = [start]
-    while frontier:
-        s = frontier.pop()
-        for nxt in adjacency.get(s, ()):
-            if nxt not in seen:
-                seen.add(nxt)
-                frontier.append(nxt)
-    return seen
-
-
-def check_reachability(env: Environment) -> bool:
-    """Weak reachability: every state reachable from start can also return to start.
-
-    Assumes binary (0/1) levers. Builds the full transition graph over all
-    (2k+1)^n states and 2^q lever settings, so cost is ~(2k+1)^n * 2^q.
-    """
-    n, k, q = env.config.n, env.config.k, env.config.q
-    lever_settings = list(product((0, 1), repeat=q))
-
-    forward: dict[tuple[int, ...], set[tuple[int, ...]]] = {}
-    backward: dict[tuple[int, ...], set[tuple[int, ...]]] = {}
-    for s in product(range(-k, k + 1), repeat=n):
-        succs = {step(env, s, levers) for levers in lever_settings}
-        forward[s] = succs
-        for s2 in succs:
-            backward.setdefault(s2, set()).add(s)
-
-    reachable = _bfs(forward, env.start)
-    can_return = _bfs(backward, env.start)
-    return reachable <= can_return
-
-
-def is_bidirectional(env: Environment) -> bool:
-    """Necessary (not sufficient) condition for reachability: every variable's
-    mechanism has a pure-lever term (no variable factor) that can push it up and
-    a different pure-lever term that can push it down. Cheap structural check,
-    no simulation. Only pure-lever terms are trusted here: a lever*variable
-    term's sign depends on that variable's current (possibly negative) value,
-    so it isn't guaranteed regardless of state the way a pure-lever term is."""
-    for terms in env.mechanisms:
-        pure_lever_terms = [t for t in terms if not t.vars]
-        up_levers = {t.levers[0] for t in pure_lever_terms if t.coef > 0}
-        down_levers = {t.levers[0] for t in pure_lever_terms if t.coef < 0}
-        if not ((up_levers - down_levers) and (down_levers - up_levers)):
-            return False
-    return True
-
-
-def generate_bidirectional_environment(config: EnvConfig, max_tries: int = 100000) -> Environment:
-    """Retry generate_environment with seeds drawn from config.seed until is_bidirectional
-    passes. Uses an RNG rather than config.seed+1, +2, ... so that nearby starting seeds
-    don't converge on the same first-passing environment."""
-    rng = np.random.default_rng(config.seed)
-    for _ in range(max_tries):
-        attempt_seed = int(rng.integers(0, 2**31))
-        env = generate_environment(replace(config, seed=attempt_seed))
-        if is_bidirectional(env):
-            return env
-    raise RuntimeError(f"no bidirectional environment found in {max_tries} tries")
 
 
 class Episode:
