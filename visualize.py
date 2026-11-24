@@ -1,7 +1,8 @@
-"""Draw an Environment as a graph: levers as squares, variables as circles.
+"""Draw an Environment as a graph: intervenable variables as double circles,
+ordinary variables as plain circles.
 
 Each variable's full equation g_i is printed beside its node. Arrows are
-unlabeled and show only which lever or variable appears in which mechanism.
+unlabeled and show only which variable appears in which mechanism.
 """
 import shutil
 import subprocess
@@ -20,8 +21,6 @@ def _factor(name: str, power: int) -> str:
 def _term_body(term: Term, own: int | None) -> str:
     """Term without its sign. Index `own` is written v{own}_t (previous value)."""
     powers: dict[str, int] = {}
-    for l in term.levers:
-        powers[f"L{l}"] = powers.get(f"L{l}", 0) + 1
     for j in term.vars:
         name = f"v{j}_t" if j == own else f"v{j}"
         powers[name] = powers.get(name, 0) + 1
@@ -50,26 +49,19 @@ def _equation(i: int, terms: tuple[Term, ...]) -> str:
 
 def environment_to_dot(env: Environment) -> str:
     """Return the Graphviz DOT text that describes the environment's graph."""
-    n, q = env.config.n, env.config.q
+    n = env.config.n
     lines = ["digraph G {", "  node [fontname=Helvetica];"]
-
-    lever_names = [f"L{l}" for l in range(q)]
-    for name in lever_names:
-        lines.append(f"  {name} [shape=square];")
-    if lever_names:
-        lines.append("  { rank=source; " + "; ".join(lever_names) + "; }")
 
     for i in range(n):
         label = f"v{i}\\nstart {env.start[i]}"
-        lines.append(f'  v{i} [shape=circle, label="{label}"];')
+        shape = "doublecircle" if env.intervenable[i] else "circle"
+        lines.append(f'  v{i} [shape={shape}, label="{label}"];')
 
     # One arrow per source that appears in a mechanism. A variable's own
     # previous value is not drawn (that would be a self-loop).
     edges: dict[tuple[str, str], None] = {}
     for i in range(n):
         for t in env.mechanisms[i]:
-            for l in t.levers:
-                edges[(f"L{l}", f"v{i}")] = None
             for j in t.vars:
                 if j != i:
                     edges[(f"v{j}", f"v{i}")] = None

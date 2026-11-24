@@ -4,12 +4,12 @@ import numpy as np
 
 @dataclass(frozen=True)
 class EnvConfig:
-    n: int;                # number of variables (excluding lever variables)
-    k: int;                # number of values each variable can take
-    q: int;                # number of levers (lever variables)
+    n: int;                # number of variables
+    k: int;                # clip bound: values range [-k, k]
+    p: float;               # probability any given variable is intervenable
     edge_prob: float        # sparsity
     max_parents: int
-    max_lever_parents: int  # cap on how many levers directly affect one variable
+    max_iv_parents: int     # cap on how many intervenable variables can trigger one equation
     coef_range: int         # coefficients drawn from [-c, c]
     seed: int
     drift: bool = False
@@ -17,32 +17,33 @@ class EnvConfig:
 @dataclass(frozen=True)
 class Term:                 # one monomial of g_i
     coef: float
-    levers: tuple[int, ...]
-    vars: tuple[int, ...]
+    vars: tuple[int, ...]   # variable indices referenced; when drift=False, at least one must be intervenable
 
 @dataclass(frozen=True)
 class Environment:
     config: EnvConfig
     order: tuple[int, ...]                     # topological order
     mechanisms: tuple[tuple[Term, ...], ...]   # mechanisms[i] = terms of g_i
+    intervenable: tuple[bool, ...]              # which variables can be forced by intervention
     start: tuple[int, ...]
 
 def generate_environment(config: EnvConfig) -> Environment:
     c = config
-    if c.drift:
-        raise NotImplementedError("drift is not supported yet")
-    if not (c.n >= 1 and c.k >= 2 and c.q >= 2 and c.coef_range >= 1 and 0 <= c.edge_prob <= 1):
-        raise ValueError("need n>=1, k>=2, q>=2, coef_range>=1, 0<=edge_prob<=1")
-    if not (1 <= c.max_lever_parents <= c.q):
-        raise ValueError("need 1<=max_lever_parents<=q")
+    if not (c.n >= 1 and c.k >= 2 and c.coef_range >= 1 and 0 <= c.edge_prob <= 1 and 0 <= c.p <= 1):
+        raise ValueError("need n>=1, k>=2, coef_range>=1, 0<=edge_prob<=1, 0<=p<=1")
+    if not (1 <= c.max_iv_parents <= c.n):
+        raise ValueError("need 1<=max_iv_parents<=n")
     rng = np.random.default_rng(c.seed)      # all randomness comes from the seed
- 
+
     def coef() -> float: # real number in [-coef_range, coef_range], rounded to 2 decimal places
         return round(float(rng.uniform(-c.coef_range, c.coef_range)), 2)
- 
+
     # A random order of the variables. A variable may only depend on variables
     # earlier in this order, so the graph over variables is acyclic by construction.
     order = tuple(int(v) for v in rng.permutation(c.n))
+
+    # Which variables are intervenable: decided once per environment, independently.
+    intervenable = tuple(bool(rng.random() < c.p) for _ in range(c.n))
 
     mechanisms: list[tuple[Term, ...]] = [()] * c.n
     for pos, i in enumerate(order):
@@ -53,42 +54,65 @@ def generate_environment(config: EnvConfig) -> Environment:
             keep = rng.choice(len(parents), c.max_parents, replace=False)
             parents = [parents[t] for t in sorted(keep)]
 
-        # 2. Levers available to this node: a random subset of size at most
-        #    max_lever_parents. Every term below (both variable-sourced and
-        #    direct) draws its lever from this pool, so max_lever_parents bounds
-        #    the total number of distinct levers feeding the node, not just the
-        #    direct-effect terms.
-        pool_size = min(c.q, c.max_lever_parents)
-        lever_pool = tuple(int(a) for a in rng.choice(c.q, pool_size, replace=False))
-
-        # 3. Sources of variable-dependence: the parents, plus (with probability
+        # 2. Sources of variable-dependence: the parents, plus (with probability
         #    edge_prob) variable i's own previous value, written as index i.
         sources = parents + ([i] if rng.random() < c.edge_prob else [])
 
-        # 4. One term per source: coef * (one random lever from the pool) * (that source).
-        terms = [Term(coef(), (int(rng.choice(lever_pool)),), (s,)) for s in sources]
-        
-        # 5. Direct lever effects: each lever in the pool is a candidate with
-        #    probability edge_prob.
-        terms += [Term(coef(), (a,), ()) for a in lever_pool if rng.random() < c.edge_prob]
- 
+        if c.drift:
+            # Drift: no trigger requirement. Each source gets a plain term,
+            # coef * source, regardless of whether that source is intervenable.
+            terms = [Term(coef(), (s,)) for s in sources]
+        else:
+            # 3. Trigger pool for this node: intervenable variables available to it
+            #    (earlier in order, plus i itself if intervenable), capped at
+            #    max_iv_parents. Every term below (both variable-sourced and
+            #    direct) draws its trigger from this pool. Restricting to earlier
+            #    variables (plus self) preserves acyclicity, same as parents.
+            eligible = [u for u in order[:pos] if intervenable[u]]
+            if intervenable[i]:
+                eligible.append(i)
+            pool_size = min(len(eligible), c.max_iv_parents)
+            if pool_size > 0:
+                keep = rng.choice(len(eligible), pool_size, replace=False)
+                trigger_pool = tuple(int(eligible[t]) for t in sorted(keep))
+            else:
+                trigger_pool = ()
+
+            # 4. One term per source: coef * (one random trigger from the pool) * (that
+            #    source). If no trigger is available, this node gets no such terms.
+            terms = []
+            if trigger_pool:
+                for s in sources:
+                    options = [v for v in trigger_pool if v != s] or list(trigger_pool)
+                    trigger = int(rng.choice(options))
+                    terms.append(Term(coef(), (trigger, s)))
+
+            # 5. Direct trigger-only effects: each pooled trigger is a candidate with
+            #    probability edge_prob.
+            terms += [Term(coef(), (t,)) for t in trigger_pool if rng.random() < c.edge_prob]
+
         mechanisms[i] = tuple(terms)
- 
-    # Start state: each variable uniform on [-k,k]
+
+    # Start state: each variable uniform on [-coef_range, coef_range]
     start = tuple(float(x) for x in rng.integers(-c.coef_range, c.coef_range+1, c.n))
-    # start = tuple(float(x) for x in rng.integers(-c.k, c.k+1, c.n))
-    return Environment(c, order, tuple(mechanisms), start)
+    return Environment(c, order, tuple(mechanisms), intervenable, start)
 
 
-def step(env: Environment, state: tuple[float, ...], levers: tuple[float, ...]) -> tuple[float, ...]:
+def step(env: Environment, state: tuple[float, ...], interventions: dict[int, float]) -> tuple[float, ...]:
+    """interventions maps variable index -> forced value for this step. Any variable
+    not present is not intervened on (NI): it evolves via its own equation instead."""
     k = env.config.k
+    for i in interventions:
+        if not env.intervenable[i]:
+            raise ValueError(f"variable {i} is not intervenable")
     new = [0.0] * env.config.n
     for i in env.order:
+        if i in interventions:
+            new[i] = round(max(-k, min(k, interventions[i])), 12)
+            continue
         g = 0.0
         for term in env.mechanisms[i]:
             val = term.coef
-            for l in term.levers:
-                val *= levers[l]
             for j in term.vars:
                 val *= state[i] if j == i else new[j]   # self: previous value; other: already-updated value
             g += val
@@ -169,13 +193,13 @@ class Episode:
         self.state = env.start
         self.budget = budget
         self.steps_used = 0
-        self.history: list[tuple[tuple[int, ...], tuple[float, ...]]] = []  # (levers, resulting state)
+        self.history: list[tuple[dict[int, float], tuple[float, ...]]] = []  # (interventions, resulting state)
 
-    def act(self, levers: tuple[int, ...]) -> tuple[float, ...]:
+    def act(self, interventions: dict[int, float]) -> tuple[float, ...]:
         if self.steps_used >= self.budget:
             raise RuntimeError("budget exhausted")
-        self.state = step(self.env, self.state, levers)
+        self.state = step(self.env, self.state, interventions)
         self.steps_used += 1
-        self.history.append((levers, self.state))
+        self.history.append((interventions, self.state))
         return self.state
 

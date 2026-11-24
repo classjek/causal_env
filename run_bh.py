@@ -1,32 +1,29 @@
 from experiment import EnvConfig, generate_environment, Episode
-from oracle import enum_models
 from visualize import draw
 import sys
-import time 
 
 DEFAULT_SEED = 87
+P = 0.5  # probability any given variable is intervenable
 
 if (len(sys.argv) > 1):
     seed = int(sys.argv[1])
 else:
     seed = DEFAULT_SEED
-    
 
-example = EnvConfig(n=3, k=100.0, q=4, edge_prob=0.30, max_parents=1, max_lever_parents=2, coef_range=3.0, seed=seed)
+
+example = EnvConfig(n=5, k=100.0, p=P, edge_prob=0.30, max_parents=2, max_iv_parents=2, coef_range=3.0, seed=seed, drift=True)
 ex_env = generate_environment(example)
 
 draw(ex_env, "ex_env.png")
 
 ep = Episode(ex_env, budget=10)
 print(f"Starting state: {ep.state}")
+print(f"Intervenable: {ex_env.intervenable}")
 
-while(ep.budget - ep.steps_used > 0): 
-    user_name = input("Next step: ")
-    ep.act(tuple(map(int, user_name.split(","))))
+while(ep.budget - ep.steps_used > 0):
+    user_name = input("Next step (e.g. '0:2.5,2:-1' or blank for NI): ")
+    pairs = [p for p in user_name.split(",") if p.strip()]
+    interventions = {int(p.split(":")[0]): float(p.split(":")[1]) for p in pairs}
+    ep.act(interventions)
     print(ep.history[-1][0], " -> ", ep.history[-1][1], f"Remaining budget: {ep.budget - ep.steps_used}")
-
-num_m = 100
-start = time.time()
-models = enum_models(ep, num_m)
-print(f"Time to enumerate {num_m} satisfying models: {time.time() - start:.2f}s")
 
