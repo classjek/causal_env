@@ -4,15 +4,14 @@ from experiment import Environment
 
 
 @dataclass(frozen=True)
-class AssociationQuery:
-    observed_variable: int
-    observed_value: float
+class ObservationalQuery:
+    observed: tuple[tuple[int, float], ...]  # (variable, resulting value) pairs; previous state not given
     target_variable: int
     witnessed: bool = False
 
     def __str__(self) -> str:
-        return (f"Given that variable {self.observed_variable} happens to be {self.observed_value}, "
-                f"what would you expect variable {self.target_variable} to be?")
+        obs = ", ".join(f"variable {v} is {x}" for v, x in self.observed)
+        return f"Given that {obs}, what would you expect variable {self.target_variable} to be?"
 
 
 @dataclass(frozen=True)
@@ -103,10 +102,14 @@ def ancestors(env: Environment, v: int) -> set[int]:
     return seen
 
 
+def parents(env: Environment, i: int) -> set[int]:
+    """Direct (one-hop) parents of i: other variables referenced in i's own mechanism."""
+    return {j for t in env.mechanisms[i] for j in t.vars if j != i}
+
+
 def confounding_class(env: Environment, x: int, y: int) -> str:
-    """Structural relationship between x and y, for interpreting an AssociationQuery(x, y):
-    'unrelated', 'causal' (directed path, no common ancestor), 'confound' (common ancestor,
-    no directed path), or 'both'."""
+    """Structural relationship between variables x and y: 'unrelated', 'causal' (directed
+    path, no common ancestor), 'confound' (common ancestor, no directed path), or 'both'."""
     directed = graph_distance(env, x, y) is not None or graph_distance(env, y, x) is not None
     common_cause = bool((ancestors(env, x) & ancestors(env, y)) - {x, y})
     if directed and common_cause:
@@ -137,11 +140,10 @@ def _input_bool(prompt: str) -> bool:
     return input(prompt).strip().lower() in ("y", "yes", "true", "1")
 
 
-def build_association_query() -> AssociationQuery:
-    observed_variable = int(input("Observed variable index: "))
-    observed_value = float(input("Observed value: "))
+def build_observational_query() -> ObservationalQuery:
+    observed = _input_pairs("Observed (idx:value, comma-separated): ")
     target_variable = int(input("Target variable index: "))
-    return AssociationQuery(observed_variable, observed_value, target_variable)
+    return ObservationalQuery(observed, target_variable)
 
 
 def build_variable_intervention_query() -> VariableInterventionQuery:

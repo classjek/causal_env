@@ -1,50 +1,76 @@
-from z3 import * 
+from z3 import *
 from experiment import Episode
-from query import AssociationQuery, VariableInterventionQuery, CounterfactualQuery, AffectsQuery
+from query import ObservationalQuery, VariableInterventionQuery, CounterfactualQuery, AffectsQuery
 
 
-def addTransitionConstraints(X: list[list[list[ArithRef]]], S_t: list[int], l_t: list[int], S_tp1: list[int], vr: int, n: int, q: int): 
+def _pairs(n: int) -> list[tuple[int, int]]:
+    """Unordered variable-index pairs (j, j2) with j <= j2; j == j2 covers a squared term."""
+    return [(j, j2) for j in range(n) for j2 in range(j, n)]
+
+
+def _mechanism_expr(X1, X2, i: int, n: int, self_val, other_vals):
+    """g_i as a general degree-<=2 polynomial over the n variables: one unknown coefficient
+    per single-variable term (X1) and per variable-pair term (X2). `self_val` is used for
+    variable i's own factor (its previous value); `other_vals[j]` is used for every other
+    variable's factor (its already-updated value)."""
+    def val(j):
+        return self_val if j == i else other_vals[j]
+
+    terms = [X1[i][j] * val(j) for j in range(n)]
+    terms += [X2[i][p] * val(p[0]) * val(p[1]) for p in _pairs(n)]
+    return Sum(terms)
+
+
+def addTransitionConstraints(X1, X2, S_t, forced: dict, S_tp1, vr: float, n: int):
+    """One constraint per non-forced variable: its mechanism, evaluated at the real previous
+    state, must reproduce what was actually observed. Forced variables are skipped entirely --
+    their observed value came directly from the intervention, not the mechanism, so it carries
+    no information about that variable's coefficients."""
     constraints = []
-
-    for i in range(n): 
-        g_i = Sum(
-            [X[i][j][k] * l_t[k] * (S_t[i] if j == i else S_tp1[j]) for j in range(n) for k in range(q)]
-            + [X[i][n][k] * l_t[k] for k in range(q)]
-        )
-        # raw = (S_t[i] + g_i == S_tp1[i])
+    for i in range(n):
+        if i in forced:
+            continue
+        g_i = _mechanism_expr(X1, X2, i, n, self_val=S_t[i], other_vals=S_tp1)
         raw = S_t[i] + g_i
         clipped = If(raw < -vr, -vr, If(raw > vr, vr, raw))
         constraints.append(clipped == S_tp1[i])
-
-    # add constraint to list 
     return constraints
+
 
 def genAllConstraints(ep: Episode):
     env = ep.env
-    allConstraints = []
-
     n = env.config.n
-    q = env.config.q
     cr = env.config.coef_range
+    vr = env.config.k
+    pairs = _pairs(n)
 
-    # Generate matrices of each coefficients
-    X = [ [ [ Real("x_%s_%s_%s" % (i, j, k)) for k in range(q) ] for j in range(n+1) ] for i in range(n) ]
+    # Unknown coefficients: one per single-variable term, one per variable-pair term.
+    X1 = [[Real(f"x1_{i}_{j}") for j in range(n)] for i in range(n)]
+    X2 = [{p: Real(f"x2_{i}_{p[0]}_{p[1]}") for p in pairs} for i in range(n)]
 
-    # Add constraints restricting coefficients to [-k,k]
-    allConstraints.append([And(-cr <= X[i][j][k], X[i][j][k] <= cr) for i in range(n) for j in range(n+1) for k in range(q)])
+    allConstraints = [
+        [And(-cr <= X1[i][j], X1[i][j] <= cr) for i in range(n) for j in range(n)],
+        [And(-cr <= X2[i][p], X2[i][p] <= cr) for i in range(n) for p in pairs],
+    ]
 
-    for i, elem in enumerate(ep.history):
-        if i == 0: 
-            allConstraints.append(addTransitionConstraints(X, S_t = ep.env.start, l_t = elem[0], S_tp1= elem[1], vr = env.config.k, n=n, q=q))
-        else: 
-            allConstraints.append(addTransitionConstraints(X, S_t = ep.history[i-1][1], l_t = elem[0], S_tp1= elem[1], vr = env.config.k, n=n, q=q))
+    # drift=False requires every term to include at least one intervenable variable;
+    # bake that into the hypothesis space by zeroing any coefficient that would violate it.
+    if not env.config.drift:
+        iv = env.intervenable
+        allConstraints.append([X1[i][j] == 0 for i in range(n) for j in range(n) if not iv[j]])
+        allConstraints.append([X2[i][p] == 0 for i in range(n) for p in pairs if not (iv[p[0]] or iv[p[1]])])
 
-    return X, allConstraints
+    for t, (forced, state) in enumerate(ep.history):
+        prev_state = ep.env.start if t == 0 else ep.history[t - 1][1]
+        allConstraints.append(addTransitionConstraints(X1, X2, prev_state, forced, state, vr, n))
+
+    return (X1, X2), allConstraints
+
 
 def enum_models(ep: Episode, num_m: int):
     n = ep.env.config.n
-    q = ep.env.config.q
-    X, constraints = genAllConstraints(ep)
+    pairs = _pairs(n)
+    (X1, X2), constraints = genAllConstraints(ep)
 
     s = Solver()
     for group in constraints:
@@ -55,52 +81,150 @@ def enum_models(ep: Episode, num_m: int):
         if s.check() == sat:
             m = s.model()
             models.append(m)
-            s.add(Or(*[X[i][j][k] != m[X[i][j][k]] for i in range(n) for j in range(n+1) for k in range(q)]))
+            diffs = [X1[i][j] != m[X1[i][j]] for i in range(n) for j in range(n)]
+            diffs += [X2[i][p] != m[X2[i][p]] for i in range(n) for p in pairs]
+            s.add(Or(*diffs))
         else:
-            print(f"Found {num_m} possible models")
+            print(f"Found {len(models)} possible models")
             break
 
     return models
 
-# bit of a tricky one
-# def EvalAssociational(ep: Episode, query: AssociationQuery, answer: float):
-#     n = ep.env.config.n
-#     q = ep.env.config.q
-#     X, constraints = genAllConstraints(ep)
-
-#     S = Solver()
-
-def evalLeverIntervention(ep: Episode, query: LeverInterventionQuery, answer: float):
+def evalObservational(ep: Episode, query: ObservationalQuery, answer: float) -> bool:
+    """Pure observation, with the previous state itself unknown (not given, not forced):
+    find out whether some previous state and some coefficients (consistent with real
+    history) can make every observed variable land on its given value, and the target land
+    on `answer`, all through each variable's own real equation."""
     n = ep.env.config.n
-    q = ep.env.config.q
-    X, constraints = genAllConstraints(ep)
-
-    # Add constraint representing the question and answer
-    S_t = query.state
-    l_t = query.levers
-    var = query.variable
-    S_tp1 = [None] * n
-
     vr = ep.env.config.k
+    (X1, X2), constraints = genAllConstraints(ep)
 
-    answer_constraints = []
+    observed = dict(query.observed)
+    target = query.target_variable
+
+    prev = [Real(f"obs_prev_{i}") for i in range(n)]
+    new = [Real(f"obs_new_{i}") for i in range(n)]
+
+    answer_constraints = [And(-vr <= prev[i], prev[i] <= vr) for i in range(n)]
+    for i in range(n):
+        g_i = _mechanism_expr(X1, X2, i, n, self_val=prev[i], other_vals=new)
+        raw = prev[i] + g_i
+        clipped = If(raw < -vr, -vr, If(raw > vr, vr, raw))
+        answer_constraints.append(clipped == new[i])
+
+    for idx, val in observed.items():
+        answer_constraints.append(new[idx] == val)
+
+    S = Solver()
+    for group in constraints:
+        S.add(*group)
+    S.add(*answer_constraints)
+    S.add(new[target] == answer)
+
+    return S.check() == sat
+
+
+def evalVariableIntervention(ep: Episode, query: VariableInterventionQuery, answer: float):
+    n = ep.env.config.n
+    vr = ep.env.config.k
+    (X1, X2), constraints = genAllConstraints(ep)
+
+    S_t = query.state
+    forced = dict(query.interventions)
+    target = query.target_variable
 
     # unknowns for the hypothetical next state
     new = [Real(f"new_{i}") for i in range(n)]
 
-    for i in range(n): 
-        g_i = Sum(
-            [X[i][j][k] * l_t[k] * (S_t[i] if j == i else new[j]) for j in range(n) for k in range(q)]
-            + [X[i][n][k] * l_t[k] for k in range(q)]
-        )
+    answer_constraints = []
+    for i in range(n):
+        if i in forced:
+            clipped_force = max(-vr, min(vr, forced[i]))
+            answer_constraints.append(new[i] == clipped_force)
+            continue
+        g_i = _mechanism_expr(X1, X2, i, n, self_val=S_t[i], other_vals=new)
         raw = S_t[i] + g_i
         clipped = If(raw < -vr, -vr, If(raw > vr, vr, raw))
         answer_constraints.append(clipped == new[i])
 
     S = Solver()
-    for group in constraints: 
+    for group in constraints:
         S.add(*group)
     S.add(*answer_constraints)
-    S.add(new[var] == answer)
+    S.add(new[target] == answer)
+
+    return S.check() == sat
+
+
+def evalCounterfactual(ep: Episode, query: CounterfactualQuery, answer: float) -> bool:
+    """At query.step, replace what was really forced with query.interventions; keep every
+    later step's real forcing unchanged ("all else the same"); replay forward step_depth
+    steps under the same coefficients the real full history (including steps after `step`)
+    already constrains. Needs the episode to have really reached step + step_depth already,
+    since the later steps' real actions are what gets reused."""
+    n = ep.env.config.n
+    vr = ep.env.config.k
+    (X1, X2), constraints = genAllConstraints(ep)
+
+    step = query.step
+    depth = query.step_depth
+    if step < 0 or depth < 0 or step + depth >= len(ep.history):
+        raise ValueError("episode history doesn't reach step + step_depth yet")
+
+    pre_state = ep.env.start if step == 0 else ep.history[step - 1][1]
+
+    answer_constraints = []
+    prev = pre_state
+    final = prev
+    for k in range(depth + 1):
+        forced = dict(query.interventions) if k == 0 else ep.history[step + k][0]
+        new = [Real(f"cf_{step}_{k}_{i}") for i in range(n)]
+        for i in range(n):
+            if i in forced:
+                clipped_force = max(-vr, min(vr, forced[i]))
+                answer_constraints.append(new[i] == clipped_force)
+                continue
+            g_i = _mechanism_expr(X1, X2, i, n, self_val=prev[i], other_vals=new)
+            raw = prev[i] + g_i
+            clipped = If(raw < -vr, -vr, If(raw > vr, vr, raw))
+            answer_constraints.append(clipped == new[i])
+        prev = new
+        final = new
+
+    S = Solver()
+    for group in constraints:
+        S.add(*group)
+    S.add(*answer_constraints)
+    S.add(final[query.variable] == answer)
+
+    return S.check() == sat
+
+
+def _direct_edge_possible(X1, X2, n: int, cause: int, effect: int):
+    """z3 condition: cause appears, with a nonzero coefficient, directly in effect's own
+    equation -- either alone or paired with some other variable. Does not search multi-hop
+    paths through intermediate variables (see note in evalAffects)."""
+    terms = [X1[effect][cause] != 0]
+    for j2 in range(n):
+        key = (cause, j2) if cause <= j2 else (j2, cause)
+        terms.append(X2[effect][key] != 0)
+    return Or(*terms)
+
+
+def evalAffects(ep: Episode, query: AffectsQuery, claim: bool) -> bool:
+    """Is `claim` ('cause affects effect' if True, 'does not' if False) possible given
+    history? Checked as a direct edge only: whether cause can appear with a nonzero
+    coefficient in effect's own equation. Multi-hop (indirect) effects aren't searched yet --
+    doing that properly would need an acyclicity constraint on the solved coefficients, which
+    isn't in genAllConstraints, since the true topological order is unknown to the oracle."""
+    n = ep.env.config.n
+    (X1, X2), constraints = genAllConstraints(ep)
+
+    edge = _direct_edge_possible(X1, X2, n, query.cause_variable, query.effect_variable)
+
+    S = Solver()
+    for group in constraints:
+        S.add(*group)
+    S.add(edge if claim else Not(edge))
 
     return S.check() == sat
