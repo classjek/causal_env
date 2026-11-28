@@ -1,0 +1,118 @@
+"""Sample benchmark questions for a finished episode, one function per query type. Each
+sample_* function returns (query, true_answer), with true_answer computed directly from
+the real environment (we have it, since we generated it). AffectsQuery isn't sampled --
+with only n*(n-1) possible pairs, we enumerate all of them instead (see
+all_affects_queries)."""
+import numpy as np
+
+from experiment import Environment, Episode, simulate_intervention
+from query import ObservationalQuery, VariableInterventionQuery, CounterfactualQuery, AffectsQuery
+
+# How many times more likely an intervenable variable is drawn than a non-intervenable one,
+# when biasing a draw toward intervenable variables (used for forced/intervened variables,
+# not for Observational's merely-observed ones).
+IV_WEIGHT = 4.0
+
+
+def _iv_biased_subset(n: int, intervenable: tuple[bool, ...], count: int, rng: np.random.Generator,
+                       exclude: set[int] = frozenset()) -> list[int]:
+    pool = [i for i in range(n) if i not in exclude]
+    count = min(count, len(pool))
+    weights = np.array([IV_WEIGHT if intervenable[i] else 1.0 for i in pool], dtype=float)
+    weights /= weights.sum()
+    chosen = rng.choice(pool, size=count, replace=False, p=weights)
+    return [int(i) for i in chosen]
+
+
+def _uniform_subset(n: int, count: int, rng: np.random.Generator, exclude: set[int] = frozenset()) -> list[int]:
+    pool = [i for i in range(n) if i not in exclude]
+    count = min(count, len(pool))
+    return [int(i) for i in rng.choice(pool, size=count, replace=False)]
+
+
+def _decaying_count(max_count: int, rng: np.random.Generator, decay: float = 0.5) -> int:
+    """How many variables to touch: mostly 1, geometrically less likely for each additional
+    one, up to max_count."""
+    weights = np.array([decay ** k for k in range(max_count)])
+    weights /= weights.sum()
+    return 1 + int(rng.choice(max_count, p=weights))
+
+
+def sample_observational(ep: Episode, rng: np.random.Generator) -> tuple[ObservationalQuery, float]:
+    env = ep.env
+    n, k = env.config.n, env.config.k
+
+    target = int(rng.integers(n))  # variable whose value we will try to predict, not observed
+    # count = int(rng.integers(1, n))  # number of variables to observe, uniform over 1..n-1
+    count = n-1 # observing all other variables is the only way to get a fully-determined observational query
+    observed_idx = _uniform_subset(n, count, rng, exclude={target})  # indices of variables we observe, plain uniform
+
+    random_prev = tuple(float(rng.uniform(-k, k)) for _ in range(n))
+    real_next = simulate_intervention(env, random_prev, {})
+
+    observed = tuple((i, real_next[i]) for i in observed_idx)
+    query = ObservationalQuery(observed=observed, target_variable=target)
+    return query, real_next[target]
+
+
+def sample_variable_intervention(ep: Episode, rng: np.random.Generator, max_forced: int = 3) -> tuple[VariableInterventionQuery, float]:
+    env = ep.env
+    n, k = env.config.n, env.config.k
+
+    count = _decaying_count(min(max_forced, n - 1), rng) # number of variables to intervene on, weighted toward 1
+    forced_idx = _iv_biased_subset(n, env.intervenable, count, rng) # indices of variables to intervene on, biased toward intervenable ones
+    forced = {i: float(rng.uniform(-k, k)) for i in forced_idx} # select values that we will force those variables to
+    target = _uniform_subset(n, 1, rng, exclude=set(forced))[0] # variable whose value we will try to predict, not intervened on
+
+    # context state: a random point along the real trajectory
+    states = [env.start] + [s for _, s in ep.history]
+    state = states[int(rng.integers(len(states)))]
+
+    true_next = simulate_intervention(env, state, forced)
+    query = VariableInterventionQuery(state=state, interventions=tuple(forced.items()), target_variable=target)
+    return query, true_next[target]
+
+
+def sample_counterfactual(ep: Episode, rng: np.random.Generator, max_forced: int = 3) -> tuple[CounterfactualQuery, float] | None:
+    """Returns None if the episode's history isn't long enough for any valid (step, depth)."""
+    env = ep.env
+    n, k = env.config.n, env.config.k
+    depth = int(rng.choice([1, 2]))  # how many steps after `step` the question is asked about
+
+    valid_steps = [t for t in range(len(ep.history)) if t + depth < len(ep.history)]
+    if not valid_steps:
+        return None
+    step_ = int(rng.choice(valid_steps))  # which real step's action is hypothetically changed
+
+    count = _decaying_count(min(max_forced, n - 1), rng)  # number of variables to intervene on instead, weighted toward 1
+    forced_idx = _iv_biased_subset(n, env.intervenable, count, rng)  # indices of variables to intervene on, biased toward intervenable ones
+    forced = {i: float(rng.uniform(-k, k)) for i in forced_idx}  # select values we will force those variables to instead
+
+    final_forced = ep.history[step_ + depth][0]
+    remaining = [i for i in range(n) if i not in final_forced]
+    target = int(rng.choice(remaining))  # variable whose value we will try to predict, not forced at the final step
+
+    pre_state = env.start if step_ == 0 else ep.history[step_ - 1][1]
+    prev = pre_state
+    for d in range(depth + 1):
+        action = forced if d == 0 else ep.history[step_ + d][0]
+        prev = simulate_intervention(env, prev, action)
+    true_value = prev[target]
+
+    query = CounterfactualQuery(step=step_, interventions=tuple(forced.items()), variable=target, step_depth=depth)
+    return query, true_value
+
+
+def all_affects_queries(env: Environment) -> list[tuple[AffectsQuery, bool]]:
+    """Every ordered (cause, effect) pair, with the real ground-truth answer: does cause
+    actually appear, with a nonzero coefficient, in effect's real mechanism? Not sampled --
+    with only n*(n-1) pairs, exhaustive is cheap and simple."""
+    n = env.config.n
+    out = []
+    for cause in range(n):
+        for effect in range(n):
+            if cause == effect:
+                continue
+            truth = any(cause in t.vars for t in env.mechanisms[effect])
+            out.append((AffectsQuery(cause, effect), truth))
+    return out

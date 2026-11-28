@@ -90,7 +90,27 @@ def enum_models(ep: Episode, num_m: int):
 
     return models
 
-def evalObservational(ep: Episode, query: ObservationalQuery, answer: float) -> bool:
+def _answer_constraint(cell, answer: float, eps: float):
+    """Exact equality when eps=0 (the default); an interval [answer-eps, answer+eps]
+    otherwise. An interval is a looser constraint than equality, not a harder one -- still
+    a single solver call, no need to check points inside the range individually."""
+    if eps == 0:
+        return cell == answer
+    return And(cell >= answer - eps, cell <= answer + eps)
+
+
+def _check(S: Solver, timeout_ms: int | None) -> bool | None:
+    """True/False for sat/unsat; None if the solver couldn't decide within timeout_ms
+    (timeout left unset means no limit)."""
+    if timeout_ms is not None:
+        S.set("timeout", timeout_ms)
+    result = S.check()
+    if result == unknown:
+        return None
+    return result == sat
+
+
+def evalObservational(ep: Episode, query: ObservationalQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0) -> bool | None:
     """Pure observation, with the previous state itself unknown (not given, not forced):
     find out whether some previous state and some coefficients (consistent with real
     history) can make every observed variable land on its given value, and the target land
@@ -119,12 +139,12 @@ def evalObservational(ep: Episode, query: ObservationalQuery, answer: float) -> 
     for group in constraints:
         S.add(*group)
     S.add(*answer_constraints)
-    S.add(new[target] == answer)
+    S.add(_answer_constraint(new[target], answer, eps))
 
-    return S.check() == sat
+    return _check(S, timeout_ms)
 
 
-def evalVariableIntervention(ep: Episode, query: VariableInterventionQuery, answer: float):
+def evalVariableIntervention(ep: Episode, query: VariableInterventionQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0) -> bool | None:
     n = ep.env.config.n
     vr = ep.env.config.k
     (X1, X2), constraints = genAllConstraints(ep)
@@ -151,12 +171,12 @@ def evalVariableIntervention(ep: Episode, query: VariableInterventionQuery, answ
     for group in constraints:
         S.add(*group)
     S.add(*answer_constraints)
-    S.add(new[target] == answer)
+    S.add(_answer_constraint(new[target], answer, eps))
 
-    return S.check() == sat
+    return _check(S, timeout_ms)
 
 
-def evalCounterfactual(ep: Episode, query: CounterfactualQuery, answer: float) -> bool:
+def evalCounterfactual(ep: Episode, query: CounterfactualQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0) -> bool | None:
     """At query.step, replace what was really forced with query.interventions; keep every
     later step's real forcing unchanged ("all else the same"); replay forward step_depth
     steps under the same coefficients the real full history (including steps after `step`)
@@ -195,9 +215,9 @@ def evalCounterfactual(ep: Episode, query: CounterfactualQuery, answer: float) -
     for group in constraints:
         S.add(*group)
     S.add(*answer_constraints)
-    S.add(final[query.variable] == answer)
+    S.add(_answer_constraint(final[query.variable], answer, eps))
 
-    return S.check() == sat
+    return _check(S, timeout_ms)
 
 
 def _direct_edge_possible(X1, X2, n: int, cause: int, effect: int):
@@ -211,7 +231,7 @@ def _direct_edge_possible(X1, X2, n: int, cause: int, effect: int):
     return Or(*terms)
 
 
-def evalAffects(ep: Episode, query: AffectsQuery, claim: bool) -> bool:
+def evalAffects(ep: Episode, query: AffectsQuery, claim: bool, timeout_ms: int | None = None) -> bool | None:
     """Is `claim` ('cause affects effect' if True, 'does not' if False) possible given
     history? Checked as a direct edge only: whether cause can appear with a nonzero
     coefficient in effect's own equation. Multi-hop (indirect) effects aren't searched yet --
@@ -227,4 +247,4 @@ def evalAffects(ep: Episode, query: AffectsQuery, claim: bool) -> bool:
         S.add(*group)
     S.add(edge if claim else Not(edge))
 
-    return S.check() == sat
+    return _check(S, timeout_ms)

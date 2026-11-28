@@ -8,15 +8,26 @@ from experiment import Environment, Episode
 
 load_dotenv()  # reads .env into the environment so litellm can find the provider API key
 
-SYSTEM_PROMPT = """You are exploring a hidden system of variables and levers. Turning levers on/off affects the variables in ways you don't yet know. Your goal: figure out the causal relationships between them.
+def _system_prompt(env: Environment) -> str:
+    n = env.config.n
+    k = env.config.k
+    intervenable = [i for i in range(n) if env.intervenable[i]]
+    prompt = f"""You are exploring a hidden system of {n} variables, indexed 0 to {n - 1}. Each variable holds a real number, always kept within [-{k}, {k}]. Your goal: figure out the causal relationships between them.
+
+Each variable's new value is its old value plus a sum of terms, each a constant times one or two other variables multiplied together.
+
+You can directly set the value of these variables: {intervenable}. Each step, choose any subset of them -- zero, some, or all -- and set each to any real number you like (values outside [-{k}, {k}] are clipped to that range). Any variable you don't set this step, including an intervenable one you chose not to touch, still evolves on its own according to a hidden rule -- it is not guaranteed to stay the same just because you left it alone.
 
 The world is stateful — your actions accumulate and there's no reset. Plan accordingly.
 
-Turning a lever off does not undo its past effects or restore any earlier values — it simply means that lever stops contributing to future changes from here.
+You have a limited number of steps; remaining count is shown each turn. Use them deliberately. You are encouraged to use your entire budget, though you may stop experimenting at any point before it runs out.
 
-You have a limited number of actions; remaining count is shown each step. Use them deliberately.
+When you're done, you will be asked a series of questions based on Pearl's Causal Hierarchy, covering observation, intervention, and counterfactual reasoning."""
 
-When done, you'll be asked causal questions about the system."""
+    if not env.config.drift:
+        prompt += "\n\nIf you ever set every variable you can set to 0 at the same time, the state will stay exactly the same forever after, no matter what you do next."
+
+    return prompt
 
 # make formal query language and give that in instruction
 # implement little language -> look at Haskell for examples
@@ -40,24 +51,31 @@ When done, you'll be asked causal questions about the system."""
 _MAX_RETRIES = 3  # bounded retries for a malformed tool call within one step; none of these consume budget
 
 
-def _build_tool(q: int) -> dict:
+def _build_tool(env: Environment) -> dict:
+    intervenable = [i for i in range(env.config.n) if env.intervenable[i]]
+    k = env.config.k
     return {
         "type": "function",
         "function": {
             "name": "act",
-            "description": "Set the levers for the next step.",
+            "description": "Set any subset of the intervenable variables for the next step. Pass an empty list to intervene on nothing this step.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "levers": {
+                    "interventions": {
                         "type": "array",
-                        "items": {"type": "integer", "enum": [0, 1]},
-                        "minItems": q,
-                        "maxItems": q,
-                        "description": f"Exactly {q} values, one per lever (0 = off, 1 = on), in lever index order.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "variable": {"type": "integer", "enum": intervenable},
+                                "value": {"type": "number", "minimum": -k, "maximum": k},
+                            },
+                            "required": ["variable", "value"],
+                        },
+                        "description": "Zero or more (variable, value) pairs to force this step.",
                     },
                 },
-                "required": ["levers"],
+                "required": ["interventions"],
             },
         },
     }
@@ -72,19 +90,28 @@ def _result_observation(episode: Episode) -> str:
     return f"New state: {list(episode.state)}\nRemaining actions: {remaining}"
 
 
-def _parse_levers(raw, q: int) -> tuple[int, ...]:
-    if not isinstance(raw, list) or len(raw) != q or any(v not in (0, 1) for v in raw):
-        raise ValueError(f"levers must be a list of exactly {q} values, each 0 or 1")
-    return tuple(raw)
+def _parse_interventions(raw, intervenable: set[int]) -> dict[int, float]:
+    if not isinstance(raw, list):
+        raise ValueError("interventions must be a list of {variable, value} objects")
+    result: dict[int, float] = {}
+    for item in raw:
+        if not isinstance(item, dict) or "variable" not in item or "value" not in item:
+            raise ValueError("each intervention must have a 'variable' and a 'value'")
+        variable = item["variable"]
+        if variable not in intervenable:
+            raise ValueError(f"variable {variable} is not intervenable")
+        result[int(variable)] = float(item["value"])
+    return result
 
 
 def run_episode(env: Environment, budget: int, model: str = "claude-opus-4-8") -> tuple[Episode, list[dict]]:
     """Drive one episode to completion (or early stop) by calling `model` through LiteLLM.
     Returns the finished episode and the full message transcript (so `ask` can continue it)."""
     episode = Episode(env, budget)
-    tool = _build_tool(env.config.q)
+    intervenable = {i for i in range(env.config.n) if env.intervenable[i]}
+    tool = _build_tool(env)
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": _system_prompt(env)},
         {"role": "user", "content": _initial_observation(episode)},
     ]
 
@@ -99,7 +126,7 @@ def run_episode(env: Environment, budget: int, model: str = "claude-opus-4-8") -
             call = calls[0]
             args = json.loads(call.function.arguments)
             try:
-                levers = _parse_levers(args.get("levers"), env.config.q)
+                interventions = _parse_interventions(args.get("interventions"), intervenable)
             except ValueError as e:
                 messages.append(message.model_dump())
                 messages.append({
@@ -109,7 +136,7 @@ def run_episode(env: Environment, budget: int, model: str = "claude-opus-4-8") -
                 })
                 continue
 
-            episode.act(levers)
+            episode.act(interventions)
             messages.append(message.model_dump())
             messages.append({
                 "role": "tool",
@@ -129,3 +156,73 @@ def ask(messages: list[dict], question: str, model: str = "claude-opus-4-8") -> 
     messages = messages + [{"role": "user", "content": question}]
     response = litellm.completion(model=model, messages=messages)
     return response.choices[0].message.content
+
+
+def _build_answer_tool(kind: str, k: float | None = None) -> dict:
+    if kind == "numeric":
+        if k is None:
+            raise ValueError("k (the clip bound) is required for kind='numeric'")
+        properties = {
+            "value": {
+                "type": "number",
+                "minimum": -k,
+                "maximum": k,
+                "description": f"Your numeric answer. Must be within [-{k}, {k}] -- every variable's value is always clipped to that range.",
+            }
+        }
+        required = ["value"]
+    elif kind == "boolean":
+        properties = {"affects": {"type": "boolean", "description": "True for yes, false for no."}}
+        required = ["affects"]
+    else:
+        raise ValueError(f"unknown answer kind: {kind}")
+
+    return {
+        "type": "function",
+        "function": {
+            "name": "answer",
+            "description": "Submit your answer to the question.",
+            "parameters": {"type": "object", "properties": properties, "required": required},
+        },
+    }
+
+
+def ask_structured(messages: list[dict], question: str, kind: str, model: str = "claude-opus-4-8", k: float | None = None) -> float | bool:
+    """Like ask, but forces the model to submit its answer through a typed tool call
+    instead of prose, so the result is a clean float (kind='numeric') or bool
+    (kind='boolean') with no text parsing. Does not mutate the passed-in messages list.
+    k (the clip bound) is required for kind='numeric', so the tool schema can remind the
+    model its answer must fall within [-k, k]."""
+    convo = messages + [{"role": "user", "content": question}]
+    tool = _build_answer_tool(kind, k)
+
+    for _ in range(_MAX_RETRIES):
+        response = litellm.completion(
+            model=model, messages=convo, tools=[tool],
+            tool_choice={"type": "function", "function": {"name": "answer"}},
+        )
+        message = response.choices[0].message
+        calls = message.tool_calls or []
+        if not calls:
+            convo.append(message.model_dump())
+            convo.append({"role": "user", "content": "Please submit your answer using the `answer` tool."})
+            continue
+
+        call = calls[0]
+        try:
+            args = json.loads(call.function.arguments)
+            if kind == "numeric":
+                return float(args["value"])
+            affects = args["affects"]
+            if not isinstance(affects, bool):
+                raise TypeError(f"'affects' must be a boolean, got {affects!r}")
+            return affects
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as e:
+            convo.append(message.model_dump())
+            convo.append({
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": f"Error: {e}. Call `answer` again with the correct format.",
+            })
+
+    raise RuntimeError("model repeatedly failed to submit a valid structured answer")

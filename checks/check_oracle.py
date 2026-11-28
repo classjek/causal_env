@@ -4,6 +4,10 @@ measure how tightly a real observed history constrains the hypothesis space. One
 checks (structural rejection + sensitivity analysis) per query type, except AffectsQuery,
 whose answer is boolean rather than a sampled number, so only structural rejection applies."""
 
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import time
 
 import numpy as np

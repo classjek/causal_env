@@ -53,9 +53,10 @@ def generate_environment(config: EnvConfig) -> Environment:
             keep = rng.choice(len(parents), c.max_parents, replace=False)
             parents = [parents[t] for t in sorted(keep)]
 
-        # 2. Sources of variable-dependence: the parents, plus (with probability
-        #    edge_prob) variable i's own previous value, written as index i.
-        sources = parents + ([i] if rng.random() < c.edge_prob else [])
+        # 2. Sources of variable-dependence: the parents only. No self-reference --
+        #    a variable's own previous value is never a factor in its own mechanism,
+        #    so with no parents and no drift terms, it persists exactly unchanged.
+        sources = parents
 
         if c.drift:
             # Drift: no trigger requirement. Each source gets a plain term,
@@ -63,13 +64,10 @@ def generate_environment(config: EnvConfig) -> Environment:
             terms = [Term(coef(), (s,)) for s in sources]
         else:
             # 3. Trigger pool for this node: intervenable variables available to it
-            #    (earlier in order, plus i itself if intervenable), capped at
-            #    max_iv_parents. Every term below (both variable-sourced and
-            #    direct) draws its trigger from this pool. Restricting to earlier
-            #    variables (plus self) preserves acyclicity, same as parents.
+            #    (earlier in order), capped at max_iv_parents. Every term below (both
+            #    variable-sourced and direct) draws its trigger from this pool.
+            #    Restricting to earlier variables preserves acyclicity, same as parents.
             eligible = [u for u in order[:pos] if intervenable[u]]
-            if intervenable[i]:
-                eligible.append(i)
             pool_size = min(len(eligible), c.max_iv_parents)
             if pool_size > 0:
                 keep = rng.choice(len(eligible), pool_size, replace=False)
@@ -99,11 +97,21 @@ def generate_environment(config: EnvConfig) -> Environment:
 
 def step(env: Environment, state: tuple[float, ...], interventions: dict[int, float]) -> tuple[float, ...]:
     """interventions maps variable index -> forced value for this step. Any variable
-    not present is not intervened on (NI): it evolves via its own equation instead."""
-    k = env.config.k
+    not present is not intervened on (NI): it evolves via its own equation instead. This is
+    what the agent actually uses, so it enforces that every forced variable is intervenable;
+    use simulate_intervention for ground truth under a hypothetical that forces variables an
+    agent couldn't really touch."""
     for i in interventions:
         if not env.intervenable[i]:
             raise ValueError(f"variable {i} is not intervenable")
+    return simulate_intervention(env, state, interventions)
+
+
+def simulate_intervention(env: Environment, state: tuple[float, ...], interventions: dict[int, float]) -> tuple[float, ...]:
+    """Same mechanics as step(), without checking that forced variables are intervenable --
+    for computing ground truth under a hypothetical do() that may go beyond what the agent
+    could really do, not for driving a real episode."""
+    k = env.config.k
     new = [0.0] * env.config.n
     for i in env.order:
         if i in interventions:
