@@ -3,6 +3,8 @@ sample_* function returns (query, true_answer), with true_answer computed direct
 the real environment (we have it, since we generated it). AffectsQuery isn't sampled --
 with only n*(n-1) possible pairs, we enumerate all of them instead (see
 all_affects_queries)."""
+from fractions import Fraction
+
 import numpy as np
 
 from experiment import Environment, Episode, simulate_intervention
@@ -47,12 +49,15 @@ def sample_observational(ep: Episode, rng: np.random.Generator) -> tuple[Observa
     count = n-1 # observing all other variables is the only way to get a fully-determined observational query
     observed_idx = _uniform_subset(n, count, rng, exclude={target})  # indices of variables we observe, plain uniform
 
-    random_prev = tuple(float(rng.uniform(-k, k)) for _ in range(n))
+    # Fraction-wrapped so simulate_intervention's arithmetic stays exact throughout --
+    # mixing Fraction coefficients with a plain float state would silently fall back to
+    # float arithmetic partway through.
+    random_prev = tuple(Fraction(rng.uniform(-k, k)) for _ in range(n))
     real_next = simulate_intervention(env, random_prev, {})
 
-    observed = tuple((i, real_next[i]) for i in observed_idx)
+    observed = tuple((i, float(real_next[i])) for i in observed_idx)
     query = ObservationalQuery(observed=observed, target_variable=target)
-    return query, real_next[target]
+    return query, float(real_next[target])
 
 
 def sample_variable_intervention(ep: Episode, rng: np.random.Generator, max_forced: int = 3) -> tuple[VariableInterventionQuery, float]:
@@ -69,8 +74,10 @@ def sample_variable_intervention(ep: Episode, rng: np.random.Generator, max_forc
     state = states[int(rng.integers(len(states)))]
 
     true_next = simulate_intervention(env, state, forced)
-    query = VariableInterventionQuery(state=state, interventions=tuple(forced.items()), target_variable=target)
-    return query, true_next[target]
+    query = VariableInterventionQuery(
+        state=tuple(float(v) for v in state), interventions=tuple(forced.items()), target_variable=target,
+    )
+    return query, float(true_next[target])
 
 
 def sample_counterfactual(ep: Episode, rng: np.random.Generator, max_forced: int = 3) -> tuple[CounterfactualQuery, float] | None:
@@ -97,7 +104,7 @@ def sample_counterfactual(ep: Episode, rng: np.random.Generator, max_forced: int
     for d in range(depth + 1):
         action = forced if d == 0 else ep.history[step_ + d][0]
         prev = simulate_intervention(env, prev, action)
-    true_value = prev[target]
+    true_value = float(prev[target])
 
     query = CounterfactualQuery(step=step_, interventions=tuple(forced.items()), variable=target, step_depth=depth)
     return query, true_value

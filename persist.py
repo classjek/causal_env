@@ -4,10 +4,19 @@ run can be tested, resumed for more questions, or analyzed later without re-quer
 model."""
 import json
 from dataclasses import asdict
+from fractions import Fraction
 from pathlib import Path
 
 from experiment import EnvConfig, Episode, generate_environment
 from query import ObservationalQuery, VariableInterventionQuery, CounterfactualQuery, AffectsQuery, graph_distance
+
+
+def _frac_to_pair(f: Fraction) -> list[int]:
+    return [f.numerator, f.denominator]
+
+
+def _pair_to_frac(pair: list[int]) -> Fraction:
+    return Fraction(pair[0], pair[1])
 
 
 def save_episode(ep: Episode, path: str | Path) -> None:
@@ -24,7 +33,7 @@ def save_episode(ep: Episode, path: str | Path) -> None:
             "drift": ep.env.config.drift,
         },
         "history": [
-            [{str(k): v for k, v in interventions.items()}, list(state)]
+            [{str(k): v for k, v in interventions.items()}, [_frac_to_pair(v) for v in state]]
             for interventions, state in ep.history
         ],
     }
@@ -39,7 +48,7 @@ def load_episode(path: str | Path) -> Episode:
     env = generate_environment(config)
 
     history = [
-        ({int(k): v for k, v in interventions.items()}, tuple(state))
+        ({int(k): v for k, v in interventions.items()}, tuple(_pair_to_frac(v) for v in state))
         for interventions, state in data["history"]
     ]
 

@@ -1,14 +1,8 @@
+from fractions import Fraction
+
 from z3 import *
 from experiment import Episode
 from query import ObservationalQuery, VariableInterventionQuery, CounterfactualQuery, AffectsQuery
-
-
-_ROUND_TO = 9  # recorded history is rounded to this many decimal places before use, to
-# absorb float64 rounding noise from the real (non-exact) arithmetic that produced it --
-# coarse enough to swallow that noise, far finer than anything we actually distinguish
-# between. Keeps history-matching an exact equality (fast for z3) instead of a per-step
-# interval (which made every query far slower -- see git history for the discarded
-# alternative that loosened the constraint instead of the data).
 
 
 def _pairs(n: int) -> list[tuple[int, int]]:
@@ -33,8 +27,8 @@ def addTransitionConstraints(X1, X2, S_t, forced: dict, S_tp1, vr: float, n: int
     """One constraint per non-forced variable: its mechanism, evaluated at the real previous
     state, must reproduce what was actually observed. Forced variables are skipped entirely --
     their observed value came directly from the intervention, not the mechanism, so it carries
-    no information about that variable's coefficients. S_t/S_tp1 are expected already rounded
-    (see _ROUND_TO) so plain exact equality is safe and fast here."""
+    no information about that variable's coefficients. S_t/S_tp1 are exact Fractions, so plain
+    exact equality is safe and fast here -- no floating-point noise to absorb."""
     constraints = []
     for i in range(n):
         if i in forced:
@@ -69,11 +63,8 @@ def genAllConstraints(ep: Episode):
         allConstraints.append([X1[i][j] == 0 for i in range(n) for j in range(n) if not iv[j]])
         allConstraints.append([X2[i][p] == 0 for i in range(n) for p in pairs if not (iv[p[0]] or iv[p[1]])])
 
-    rounded_history = [(forced, tuple(round(v, _ROUND_TO) for v in state)) for forced, state in ep.history]
-    rounded_start = tuple(round(v, _ROUND_TO) for v in ep.env.start)
-
-    for t, (forced, state) in enumerate(rounded_history):
-        prev_state = rounded_start if t == 0 else rounded_history[t - 1][1]
+    for t, (forced, state) in enumerate(ep.history):
+        prev_state = ep.env.start if t == 0 else ep.history[t - 1][1]
         allConstraints.append(addTransitionConstraints(X1, X2, prev_state, forced, state, vr, n))
 
     return (X1, X2), allConstraints
@@ -128,7 +119,7 @@ def evalObservational(ep: Episode, query: ObservationalQuery, answer: float, tim
     history) can make every observed variable land on its given value, and the target land
     on `answer`, all through each variable's own real equation."""
     n = ep.env.config.n
-    vr = ep.env.config.k
+    vr = Fraction(ep.env.config.k)
     (X1, X2), constraints = genAllConstraints(ep)
 
     observed = dict(query.observed)
@@ -145,7 +136,7 @@ def evalObservational(ep: Episode, query: ObservationalQuery, answer: float, tim
         answer_constraints.append(clipped == new[i])
 
     for idx, val in observed.items():
-        answer_constraints.append(new[idx] == val)
+        answer_constraints.append(new[idx] == Fraction(val))
 
     S = Solver()
     for group in constraints:
@@ -158,7 +149,7 @@ def evalObservational(ep: Episode, query: ObservationalQuery, answer: float, tim
 
 def evalVariableIntervention(ep: Episode, query: VariableInterventionQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0) -> bool | None:
     n = ep.env.config.n
-    vr = ep.env.config.k
+    vr = Fraction(ep.env.config.k)
     (X1, X2), constraints = genAllConstraints(ep)
 
     S_t = query.state
@@ -171,7 +162,7 @@ def evalVariableIntervention(ep: Episode, query: VariableInterventionQuery, answ
     answer_constraints = []
     for i in range(n):
         if i in forced:
-            clipped_force = max(-vr, min(vr, forced[i]))
+            clipped_force = max(-vr, min(vr, Fraction(forced[i])))
             answer_constraints.append(new[i] == clipped_force)
             continue
         g_i = _mechanism_expr(X1, X2, i, n, self_val=S_t[i], other_vals=new)
@@ -195,7 +186,7 @@ def evalCounterfactual(ep: Episode, query: CounterfactualQuery, answer: float, t
     already constrains. Needs the episode to have really reached step + step_depth already,
     since the later steps' real actions are what gets reused."""
     n = ep.env.config.n
-    vr = ep.env.config.k
+    vr = Fraction(ep.env.config.k)
     (X1, X2), constraints = genAllConstraints(ep)
 
     step = query.step
@@ -213,7 +204,7 @@ def evalCounterfactual(ep: Episode, query: CounterfactualQuery, answer: float, t
         new = [Real(f"cf_{step}_{k}_{i}") for i in range(n)]
         for i in range(n):
             if i in forced:
-                clipped_force = max(-vr, min(vr, forced[i]))
+                clipped_force = max(-vr, min(vr, Fraction(forced[i])))
                 answer_constraints.append(new[i] == clipped_force)
                 continue
             g_i = _mechanism_expr(X1, X2, i, n, self_val=prev[i], other_vals=new)

@@ -22,7 +22,6 @@ from sample_queries import (
 
 SEED = 188
 BUDGET = 250  # matches run_agent.py
-MIN_STEPS = 70  # floor to keep oracle-check history from being too short to resolve
 MODEL = "openai/deepseek-ai/DeepSeek-V4.1-Flash-1017"
 API_BASE = "https://api.doubleword.ai/v1"
 API_KEY = os.environ["DOUBLEWORD_API_KEY"]
@@ -47,14 +46,14 @@ if RESUME:
     print(f"Resumed episode from {path} ({episode.steps_used} steps) and conversation from {messages_path}", flush=True)
 else:
     env = generate_environment(EnvConfig(
-        n=5, k=400.0, p=0.7, edge_prob=0.4, max_parents=2, max_iv_parents=2,
+        n=6, k=400.0, p=0.5, edge_prob=0.4, max_parents=2, max_iv_parents=2,
         coef_range=3.0, seed=SEED, drift=True,
     ))
 
     draw(env, f"outputs/run_agent_doubleword_{SEED}.png")
 
     start = time.time()
-    episode, messages = run_episode(env, budget=BUDGET, model=MODEL, api_base=API_BASE, api_key=API_KEY, min_steps=MIN_STEPS)
+    episode, messages = run_episode(env, budget=BUDGET, model=MODEL, api_base=API_BASE, api_key=API_KEY)
     print(f"Ran {episode.steps_used}/{BUDGET} steps in {time.time() - start:.2f}s", flush=True)
 
     path = f"episodes/doubleword_seed{SEED}_{episode.steps_used}steps.json"

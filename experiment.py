@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from fractions import Fraction
 import numpy as np
 
 @dataclass(frozen=True)
@@ -15,7 +16,7 @@ class EnvConfig:
 
 @dataclass(frozen=True)
 class Term:                 # one monomial of g_i
-    coef: float
+    coef: Fraction
     vars: tuple[int, ...]   # variable indices referenced; when drift=False, at least one must be intervenable
 
 @dataclass(frozen=True)
@@ -24,7 +25,7 @@ class Environment:
     order: tuple[int, ...]                     # topological order
     mechanisms: tuple[tuple[Term, ...], ...]   # mechanisms[i] = terms of g_i
     intervenable: tuple[bool, ...]              # which variables can be forced by intervention
-    start: tuple[int, ...]
+    start: tuple[Fraction, ...]
 
 def generate_environment(config: EnvConfig) -> Environment:
     c = config
@@ -34,8 +35,9 @@ def generate_environment(config: EnvConfig) -> Environment:
         raise ValueError("need 1<=max_iv_parents<=n")
     rng = np.random.default_rng(c.seed)      # all randomness comes from the seed
 
-    def coef() -> float: # real number in [-coef_range, coef_range], rounded to 2 decimal places
-        return round(float(rng.uniform(-c.coef_range, c.coef_range)), 2)
+    def coef() -> Fraction: # exact fraction in [-coef_range, coef_range], to 2 decimal places --
+        # built as an exact n/100, not a rounded float, so it's never subject to float64 rounding
+        return Fraction(round(float(rng.uniform(-c.coef_range, c.coef_range)) * 100), 100)
 
     # A random order of the variables. A variable may only depend on variables
     # earlier in this order, so the graph over variables is acyclic by construction.
@@ -76,12 +78,30 @@ def generate_environment(config: EnvConfig) -> Environment:
                 trigger_pool = ()
 
             # 4. One term per source: coef * (one random trigger from the pool) * (that
-            #    source). If no trigger is available, this node gets no such terms.
+            #    source). If no trigger is available, this node gets no such terms. Also
+            #    excludes any trigger that would land on a (trigger, source) pair already
+            #    used by an earlier source on this node -- two different sources each
+            #    picking the other as trigger would otherwise create two distinct Terms
+            #    that collapse onto the same unordered-pair coefficient slot downstream
+            #    (oracle.py has one coefficient per unordered pair, not one per Term), and
+            #    their combined effect could exceed coef_range even though each term alone
+            #    doesn't.
             terms = []
             if trigger_pool:
+                used_pairs: set[tuple[int, int]] = set()
                 for s in sources:
-                    options = [v for v in trigger_pool if v != s] or list(trigger_pool)
-                    trigger = int(rng.choice(options))
+                    non_self = [v for v in trigger_pool if v != s]
+                    if not non_self:
+                        # trigger_pool is just {s}; self-trigger is the only option (squared
+                        # term), and it can't collide with any other source's pair since no
+                        # other source can also equal s.
+                        trigger = s
+                    else:
+                        options = [v for v in non_self if tuple(sorted((v, s))) not in used_pairs]
+                        if not options:
+                            continue  # every remaining trigger would collide; this source gets no term
+                        trigger = int(rng.choice(options))
+                    used_pairs.add(tuple(sorted((trigger, s))))
                     terms.append(Term(coef(), (trigger, s)))
 
             # 5. Direct trigger-only effects: each pooled trigger is a candidate with
@@ -91,11 +111,11 @@ def generate_environment(config: EnvConfig) -> Environment:
         mechanisms[i] = tuple(terms)
 
     # Start state: each variable uniform on [-coef_range, coef_range]
-    start = tuple(float(x) for x in rng.integers(-c.coef_range, c.coef_range+1, c.n))
+    start = tuple(Fraction(int(x)) for x in rng.integers(-c.coef_range, c.coef_range+1, c.n))
     return Environment(c, order, tuple(mechanisms), intervenable, start)
 
 
-def step(env: Environment, state: tuple[float, ...], interventions: dict[int, float]) -> tuple[float, ...]:
+def step(env: Environment, state: tuple[Fraction, ...], interventions: dict[int, float]) -> tuple[Fraction, ...]:
     """interventions maps variable index -> forced value for this step. Any variable
     not present is not intervened on (NI): it evolves via its own equation instead. This is
     what the agent actually uses, so it enforces that every forced variable is intervenable;
@@ -107,24 +127,26 @@ def step(env: Environment, state: tuple[float, ...], interventions: dict[int, fl
     return simulate_intervention(env, state, interventions)
 
 
-def simulate_intervention(env: Environment, state: tuple[float, ...], interventions: dict[int, float]) -> tuple[float, ...]:
+def simulate_intervention(env: Environment, state: tuple[Fraction, ...], interventions: dict[int, float]) -> tuple[Fraction, ...]:
     """Same mechanics as step(), without checking that forced variables are intervenable --
     for computing ground truth under a hypothetical do() that may go beyond what the agent
-    could really do, not for driving a real episode."""
-    k = env.config.k
-    new = [0.0] * env.config.n
+    could really do, not for driving a real episode. All arithmetic is exact (Fraction), so
+    the result carries zero floating-point rounding -- interventions[i] (a float, as typed by
+    an agent) is converted to an exact Fraction once, capturing that float's precise value,
+    and nothing is rounded after that."""
+    k = Fraction(env.config.k)
+    new = [Fraction(0)] * env.config.n
     for i in env.order:
         if i in interventions:
-            new[i] = round(max(-k, min(k, interventions[i])), 12)
+            new[i] = max(-k, min(k, Fraction(interventions[i])))
             continue
-        g = 0.0
+        g = Fraction(0)
         for term in env.mechanisms[i]:
             val = term.coef
             for j in term.vars:
                 val *= state[i] if j == i else new[j]   # self: previous value; other: already-updated value
             g += val
-        # round to get rid of flop noise
-        new[i] = round(max(-k, min(k, state[i] + g)), 12)
+        new[i] = max(-k, min(k, state[i] + g))
     return tuple(new)
 
 
@@ -137,9 +159,9 @@ class Episode:
         self.state = env.start
         self.budget = budget
         self.steps_used = 0
-        self.history: list[tuple[dict[int, float], tuple[float, ...]]] = []  # (interventions, resulting state)
+        self.history: list[tuple[dict[int, float], tuple[Fraction, ...]]] = []  # (interventions, resulting state)
 
-    def act(self, interventions: dict[int, float]) -> tuple[float, ...]:
+    def act(self, interventions: dict[int, float]) -> tuple[Fraction, ...]:
         if self.steps_used >= self.budget:
             raise RuntimeError("budget exhausted")
         self.state = step(self.env, self.state, interventions)

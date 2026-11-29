@@ -25,7 +25,7 @@ def _term_body(term: Term, own: int | None) -> str:
         name = f"v{j}_t" if j == own else f"v{j}"
         powers[name] = powers.get(name, 0) + 1
     factors = [_factor(name, p) for name, p in powers.items()]
-    mag = abs(term.coef)
+    mag = float(abs(term.coef))
     if not factors:
         return str(mag)
     if mag != 1:
@@ -53,7 +53,7 @@ def environment_to_dot(env: Environment) -> str:
     lines = ["digraph G {", "  node [fontname=Helvetica];"]
 
     for i in range(n):
-        label = f"v{i}\\nstart {env.start[i]}"
+        label = f"v{i}\\nstart {float(env.start[i])}"
         shape = "doublecircle" if env.intervenable[i] else "circle"
         lines.append(f'  v{i} [shape={shape}, label="{label}"];')
 

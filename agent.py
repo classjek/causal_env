@@ -90,12 +90,12 @@ def _build_tool(env: Environment) -> dict:
 
 
 def _initial_observation(episode: Episode) -> str:
-    return f"Remaining actions: {episode.budget}\nCurrent state: {list(episode.state)}"
+    return f"Remaining actions: {episode.budget}\nCurrent state: {[float(v) for v in episode.state]}"
 
 
 def _result_observation(episode: Episode) -> str:
     remaining = episode.budget - episode.steps_used
-    return f"New state: {list(episode.state)}\nRemaining actions: {remaining}"
+    return f"New state: {[float(v) for v in episode.state]}\nRemaining actions: {remaining}"
 
 
 def _parse_interventions(raw, intervenable: set[int]) -> dict[int, float]:
