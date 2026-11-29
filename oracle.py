@@ -3,6 +3,12 @@ from experiment import Episode
 from query import ObservationalQuery, VariableInterventionQuery, CounterfactualQuery, AffectsQuery
 
 
+_HISTORY_TOL = 1e-6  # absorbs floating-point rounding noise in recorded real history --
+# exact equality is too strict once non-round intervention values accumulate rounding
+# error over many real (float64) arithmetic steps; z3's Real is exact rational, so even
+# tiny float noise can flip a strict == to unsat.
+
+
 def _pairs(n: int) -> list[tuple[int, int]]:
     """Unordered variable-index pairs (j, j2) with j <= j2; j == j2 covers a squared term."""
     return [(j, j2) for j in range(n) for j2 in range(j, n)]
@@ -33,7 +39,7 @@ def addTransitionConstraints(X1, X2, S_t, forced: dict, S_tp1, vr: float, n: int
         g_i = _mechanism_expr(X1, X2, i, n, self_val=S_t[i], other_vals=S_tp1)
         raw = S_t[i] + g_i
         clipped = If(raw < -vr, -vr, If(raw > vr, vr, raw))
-        constraints.append(clipped == S_tp1[i])
+        constraints.append(_answer_constraint(clipped, S_tp1[i], _HISTORY_TOL))
     return constraints
 
 

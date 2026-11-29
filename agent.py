@@ -8,7 +8,7 @@ from experiment import Environment, Episode
 
 load_dotenv()  # reads .env into the environment so litellm can find the provider API key
 
-def _system_prompt(env: Environment) -> str:
+def _system_prompt(env: Environment, min_steps: int = 0) -> str:
     n = env.config.n
     k = env.config.k
     intervenable = [i for i in range(n) if env.intervenable[i]]
@@ -20,7 +20,14 @@ You can directly set the value of these variables: {intervenable}. Each step, ch
 
 The world is stateful — your actions accumulate and there's no reset. Plan accordingly.
 
-You have a limited number of steps; remaining count is shown each turn. Use them deliberately. You are encouraged to use your entire budget, though you may stop experimenting at any point before it runs out.
+You have a limited number of steps; remaining count is shown each turn. Use them deliberately."""
+
+    if min_steps > 0:
+        prompt += f" You must take at least {min_steps} actions before you are allowed to stop experimenting; after that, you may stop at any point before your budget runs out."
+    else:
+        prompt += " You are encouraged to use your entire budget, though you may stop experimenting at any point before it runs out."
+
+    prompt += """
 
 When you're done, you will be asked a series of questions based on Pearl's Causal Hierarchy, covering observation, intervention, and counterfactual reasoning."""
 
@@ -49,6 +56,7 @@ When you're done, you will be asked a series of questions based on Pearl's Causa
 #   A procedure that they know they will be tested on 
 
 _MAX_RETRIES = 3  # bounded retries for a malformed tool call within one step; none of these consume budget
+_MAX_FLOOR_NUDGES = 5  # bounded retries for a stop attempt below min_steps; none of these consume budget either
 
 
 def _build_tool(env: Environment) -> dict:
@@ -104,23 +112,52 @@ def _parse_interventions(raw, intervenable: set[int]) -> dict[int, float]:
     return result
 
 
-def run_episode(env: Environment, budget: int, model: str = "claude-opus-4-8") -> tuple[Episode, list[dict]]:
+def run_episode(
+    env: Environment, budget: int, model: str = "claude-opus-4-8",
+    api_base: str | None = None, api_key: str | None = None, min_steps: int = 0,
+) -> tuple[Episode, list[dict]]:
     """Drive one episode to completion (or early stop) by calling `model` through LiteLLM.
-    Returns the finished episode and the full message transcript (so `ask` can continue it)."""
+    Returns the finished episode and the full message transcript (so `ask` can continue it).
+    api_base/api_key are passed through to litellm for non-default providers (e.g. any
+    OpenAI-compatible host); left as None, litellm falls back to its normal env-var lookup.
+    min_steps is a disclosed rule (same tier as the budget itself, not a strategy hint): a
+    stop attempt before reaching it is refused and the model is told to keep going."""
     episode = Episode(env, budget)
     intervenable = {i for i in range(env.config.n) if env.intervenable[i]}
     tool = _build_tool(env)
     messages = [
-        {"role": "system", "content": _system_prompt(env)},
+        {"role": "system", "content": _system_prompt(env, min_steps)},
         {"role": "user", "content": _initial_observation(episode)},
     ]
+    completion_kwargs = {}
+    if api_base is not None:
+        completion_kwargs["api_base"] = api_base
+    if api_key is not None:
+        completion_kwargs["api_key"] = api_key
 
+    floor_nudges = 0
     while episode.steps_used < episode.budget:
         for _ in range(_MAX_RETRIES):
-            response = litellm.completion(model=model, messages=messages, tools=[tool])
+            response = litellm.completion(model=model, messages=messages, tools=[tool], **completion_kwargs)
             message = response.choices[0].message
             calls = message.tool_calls or []
             if not calls:
+                if episode.steps_used < min_steps:
+                    floor_nudges += 1
+                    if floor_nudges > _MAX_FLOOR_NUDGES:
+                        raise RuntimeError(
+                            f"model would not continue past {episode.steps_used} steps "
+                            f"despite a minimum of {min_steps}"
+                        )
+                    messages.append(message.model_dump())
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            f"You've taken {episode.steps_used} action(s) so far, but you must take at "
+                            f"least {min_steps} before you may stop experimenting. Call `act` again."
+                        ),
+                    })
+                    break
                 return episode, messages  # agent chose to stop experimenting early
 
             call = calls[0]
@@ -187,19 +224,31 @@ def _build_answer_tool(kind: str, k: float | None = None) -> dict:
     }
 
 
-def ask_structured(messages: list[dict], question: str, kind: str, model: str = "claude-opus-4-8", k: float | None = None) -> float | bool:
+def ask_structured(
+    messages: list[dict], question: str, kind: str, model: str = "claude-opus-4-8", k: float | None = None,
+    api_base: str | None = None, api_key: str | None = None,
+) -> tuple[float | bool, str | None]:
     """Like ask, but forces the model to submit its answer through a typed tool call
     instead of prose, so the result is a clean float (kind='numeric') or bool
     (kind='boolean') with no text parsing. Does not mutate the passed-in messages list.
     k (the clip bound) is required for kind='numeric', so the tool schema can remind the
-    model its answer must fall within [-k, k]."""
+    model its answer must fall within [-k, k]. api_base/api_key are passed through to
+    litellm for non-default providers, same as run_episode. Returns (answer, reasoning) --
+    reasoning is the model's reasoning_content for this answer call if the provider exposes
+    one (e.g. DeepSeek), else None (e.g. Claude doesn't populate this field)."""
     convo = messages + [{"role": "user", "content": question}]
     tool = _build_answer_tool(kind, k)
+    completion_kwargs = {}
+    if api_base is not None:
+        completion_kwargs["api_base"] = api_base
+    if api_key is not None:
+        completion_kwargs["api_key"] = api_key
 
     for _ in range(_MAX_RETRIES):
         response = litellm.completion(
             model=model, messages=convo, tools=[tool],
             tool_choice={"type": "function", "function": {"name": "answer"}},
+            **completion_kwargs,
         )
         message = response.choices[0].message
         calls = message.tool_calls or []
@@ -211,12 +260,13 @@ def ask_structured(messages: list[dict], question: str, kind: str, model: str = 
         call = calls[0]
         try:
             args = json.loads(call.function.arguments)
+            reasoning = getattr(message, "reasoning_content", None)
             if kind == "numeric":
-                return float(args["value"])
+                return float(args["value"]), reasoning
             affects = args["affects"]
             if not isinstance(affects, bool):
                 raise TypeError(f"'affects' must be a boolean, got {affects!r}")
-            return affects
+            return affects, reasoning
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as e:
             convo.append(message.model_dump())
             convo.append({

@@ -19,6 +19,7 @@ from sample_queries import (
 
 DEFAULT_SEED = 188 # was 87
 BUDGET = 150 #200 was good
+MIN_STEPS = 70  # floor to keep oracle-check history from being too short to resolve
 MODEL = "claude-haiku-4-5"
 NUM_QUESTIONS_PER_TYPE = 5  # for the three sampled query types; Affects is exhaustive
 
@@ -47,7 +48,7 @@ else:
     draw(env, f"outputs/run_agent_{seed}.png")
 
     start = time.time()
-    episode, messages = run_episode(env, budget=BUDGET, model=MODEL)
+    episode, messages = run_episode(env, budget=BUDGET, model=MODEL, min_steps=MIN_STEPS)
     print(f"Ran {episode.steps_used}/{BUDGET} steps in {time.time() - start:.2f}s")
 
     path = f"episodes/seed{seed}_{episode.steps_used}steps.json"
@@ -59,16 +60,16 @@ else:
     print(f"Saved real conversation to {messages_path}")
 
 rng = np.random.default_rng(seed)
-records: list[tuple[object, float | bool, float | bool]] = []
+records: list[tuple[object, float | bool, float | bool, str | None]] = []
 
 
 def ask_and_report(label: str, query, true_answer, kind: str) -> None:
     question = str(query)
     k = env.config.k if kind == "numeric" else None
-    answer = ask_structured(messages, question, kind, model=MODEL, k=k)
+    answer, reasoning = ask_structured(messages, question, kind, model=MODEL, k=k)
     print(f"\n[{label}] {question}", flush=True)
     print(f"  true={true_answer} model={answer}", flush=True)
-    records.append((query, true_answer, answer))
+    records.append((query, true_answer, answer, reasoning))
 
 
 print("\n=== Observational ===", flush=True)

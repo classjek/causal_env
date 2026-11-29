@@ -110,12 +110,13 @@ def _query_from_dict(d: dict):
     return cls(**fields)
 
 
-def save_results(records: list[tuple[object, float | bool, float | bool]], path: str | Path,
+def save_results(records: list[tuple[object, float | bool, float | bool, str | None]], path: str | Path,
                   env, episode_path: str | Path, model: str) -> None:
-    """records: list of (query, true_answer, model_answer). query and model_answer are not
-    recoverable any other way; true_answer is only irrecoverable for ObservationalQuery
+    """records: list of (query, true_answer, model_answer, reasoning). query and model_answer
+    are not recoverable any other way; true_answer is only irrecoverable for ObservationalQuery
     (its ground truth depends on a random previous state that's never kept), but we store
-    it uniformly for all four types rather than special-case it."""
+    it uniformly for all four types rather than special-case it. reasoning is the model's
+    reasoning_content for that specific answer call, or None if the provider doesn't expose one."""
     data = {
         "episode_path": str(episode_path),
         "model": model,
@@ -127,10 +128,11 @@ def save_results(records: list[tuple[object, float | bool, float | bool]], path:
                 "question": str(query),
                 "true_answer": true_answer,
                 "model_answer": model_answer,
+                "reasoning": reasoning,
                 "query": _query_to_dict(query),
                 "metadata": _query_metadata(env, query),
             }
-            for query, true_answer, model_answer in records
+            for query, true_answer, model_answer, reasoning in records
         ],
     }
     path = Path(path)
