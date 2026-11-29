@@ -1,5 +1,6 @@
 """LiteLLM-driven agent loop. Only imports experiment, per the one-directional import rule."""
 import json
+import time
 
 import litellm
 from dotenv import load_dotenv
@@ -7,6 +8,23 @@ from dotenv import load_dotenv
 from experiment import Environment, Episode
 
 load_dotenv()  # reads .env into the environment so litellm can find the provider API key
+
+_RATE_LIMIT_RETRIES = 8
+_RATE_LIMIT_BACKOFF_S = 2.0  # Doubleword's 429 body includes a retry-after of ~1s; this is deliberately a bit more conservative
+
+
+def _complete_with_rate_limit_retry(**kwargs):
+    """litellm.completion, retrying on a 429 (e.g. Doubleword's per-model in-flight-request
+    cap) instead of letting it kill the whole run -- needed once multiple episodes run
+    concurrently and can collectively exceed that cap, even though each one only ever has
+    one request in flight at a time on its own."""
+    for attempt in range(_RATE_LIMIT_RETRIES):
+        try:
+            return litellm.completion(**kwargs)
+        except litellm.RateLimitError:
+            if attempt == _RATE_LIMIT_RETRIES - 1:
+                raise
+            time.sleep(_RATE_LIMIT_BACKOFF_S)
 
 def _system_prompt(env: Environment, min_steps: int = 0) -> str:
     n = env.config.n
@@ -138,7 +156,7 @@ def run_episode(
     floor_nudges = 0
     while episode.steps_used < episode.budget:
         for _ in range(_MAX_RETRIES):
-            response = litellm.completion(model=model, messages=messages, tools=[tool], **completion_kwargs)
+            response = _complete_with_rate_limit_retry(model=model, messages=messages, tools=[tool], **completion_kwargs)
             message = response.choices[0].message
             calls = message.tool_calls or []
             if not calls:
@@ -245,7 +263,7 @@ def ask_structured(
         completion_kwargs["api_key"] = api_key
 
     for _ in range(_MAX_RETRIES):
-        response = litellm.completion(
+        response = _complete_with_rate_limit_retry(
             model=model, messages=convo, tools=[tool],
             tool_choice={"type": "function", "function": {"name": "answer"}},
             **completion_kwargs,

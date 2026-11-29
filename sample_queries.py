@@ -8,12 +8,17 @@ from fractions import Fraction
 import numpy as np
 
 from experiment import Environment, Episode, simulate_intervention
-from query import ObservationalQuery, VariableInterventionQuery, CounterfactualQuery, AffectsQuery
+from query import ObservationalQuery, VariableInterventionQuery, CounterfactualQuery, AffectsQuery, graph_distance
 
 # How many times more likely an intervenable variable is drawn than a non-intervenable one,
 # when biasing a draw toward intervenable variables (used for forced/intervened variables,
 # not for Observational's merely-observed ones).
 IV_WEIGHT = 4.0
+
+# How many times to redraw (forced variables, target) before giving up on finding a pair
+# where at least one forced variable has a real causal path to the target -- otherwise the
+# forced values can't possibly change the target's answer, making the question free/trivial.
+_MAX_RESAMPLE_ATTEMPTS = 50
 
 
 def _iv_biased_subset(n: int, intervenable: tuple[bool, ...], count: int, rng: np.random.Generator,
@@ -60,14 +65,23 @@ def sample_observational(ep: Episode, rng: np.random.Generator) -> tuple[Observa
     return query, float(real_next[target])
 
 
-def sample_variable_intervention(ep: Episode, rng: np.random.Generator, max_forced: int = 3) -> tuple[VariableInterventionQuery, float]:
+def sample_variable_intervention(ep: Episode, rng: np.random.Generator) -> tuple[VariableInterventionQuery, float] | None:
+    """Returns None if no (forced variables, target) draw found a real causal path within
+    the resample budget -- happens when every candidate target has no causal ancestors at
+    all, so no intervention could ever change it."""
     env = ep.env
     n, k = env.config.n, env.config.k
 
-    count = _decaying_count(min(max_forced, n - 1), rng) # number of variables to intervene on, weighted toward 1
-    forced_idx = _iv_biased_subset(n, env.intervenable, count, rng) # indices of variables to intervene on, biased toward intervenable ones
+    for _ in range(_MAX_RESAMPLE_ATTEMPTS):
+        count = _decaying_count(n-1, rng) # number of variables to intervene on, weighted toward 1
+        forced_idx = _iv_biased_subset(n, env.intervenable, count, rng) # indices of variables to intervene on, biased toward intervenable ones
+        target = _uniform_subset(n, 1, rng, exclude=set(forced_idx))[0] # variable whose value we will try to predict, not intervened on
+        if any(graph_distance(env, i, target) is not None for i in forced_idx):
+            break
+    else:
+        return None
+
     forced = {i: float(rng.uniform(-k, k)) for i in forced_idx} # select values that we will force those variables to
-    target = _uniform_subset(n, 1, rng, exclude=set(forced))[0] # variable whose value we will try to predict, not intervened on
 
     # context state: a random point along the real trajectory
     states = [env.start] + [s for _, s in ep.history]
@@ -80,8 +94,11 @@ def sample_variable_intervention(ep: Episode, rng: np.random.Generator, max_forc
     return query, float(true_next[target])
 
 
-def sample_counterfactual(ep: Episode, rng: np.random.Generator, max_forced: int = 3) -> tuple[CounterfactualQuery, float] | None:
-    """Returns None if the episode's history isn't long enough for any valid (step, depth)."""
+def sample_counterfactual(ep: Episode, rng: np.random.Generator) -> tuple[CounterfactualQuery, float] | None:
+    """Returns None if the episode's history isn't long enough for any valid (step, depth),
+    or if no (forced variables, target) draw found a real causal path within the resample
+    budget -- happens when every candidate target has no causal ancestors at all, so no
+    intervention could ever change it."""
     env = ep.env
     n, k = env.config.n, env.config.k
     depth = int(rng.choice([1, 2]))  # how many steps after `step` the question is asked about
@@ -91,13 +108,19 @@ def sample_counterfactual(ep: Episode, rng: np.random.Generator, max_forced: int
         return None
     step_ = int(rng.choice(valid_steps))  # which real step's action is hypothetically changed
 
-    count = _decaying_count(min(max_forced, n - 1), rng)  # number of variables to intervene on instead, weighted toward 1
-    forced_idx = _iv_biased_subset(n, env.intervenable, count, rng)  # indices of variables to intervene on, biased toward intervenable ones
-    forced = {i: float(rng.uniform(-k, k)) for i in forced_idx}  # select values we will force those variables to instead
-
     final_forced = ep.history[step_ + depth][0]
     remaining = [i for i in range(n) if i not in final_forced]
-    target = int(rng.choice(remaining))  # variable whose value we will try to predict, not forced at the final step
+
+    for _ in range(_MAX_RESAMPLE_ATTEMPTS):
+        count = _decaying_count(n-1, rng)  # number of variables to intervene on instead, weighted toward 1
+        forced_idx = _iv_biased_subset(n, env.intervenable, count, rng)  # indices of variables to intervene on, biased toward intervenable ones
+        target = int(rng.choice(remaining))  # variable whose value we will try to predict, not forced at the final step
+        if any(graph_distance(env, i, target) is not None for i in forced_idx):
+            break
+    else:
+        return None
+
+    forced = {i: float(rng.uniform(-k, k)) for i in forced_idx}  # select values we will force those variables to instead
 
     pre_state = env.start if step_ == 0 else ep.history[step_ - 1][1]
     prev = pre_state
