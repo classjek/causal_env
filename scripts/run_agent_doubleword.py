@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import argparse
 import os
 import time
 
@@ -20,17 +21,22 @@ from sample_queries import (
 )
 
 SEED = 188
-BUDGET = 150  # matches run_agent.py
+BUDGET = 250  # matches run_agent.py
 MIN_STEPS = 70  # floor to keep oracle-check history from being too short to resolve
 MODEL = "openai/deepseek-ai/DeepSeek-V4.1-Flash-1017"
 API_BASE = "https://api.doubleword.ai/v1"
 API_KEY = os.environ["DOUBLEWORD_API_KEY"]
 NUM_QUESTIONS_PER_TYPE = 5  # matches run_agent.py
 
-# Set True to skip experimentation and reuse the already-saved episode/conversation
-# from this seed instead of running (and paying for) a fresh one.
-RESUME = True
-RESUME_STEPS = 74  # must match the saved episode's step count
+# Default is a fresh run. Pass --resume STEPS to skip experimentation entirely and reuse
+# the already-saved episode/conversation from this seed instead of running (and paying for)
+# a fresh one. STEPS must match the saved episode's step count.
+parser = argparse.ArgumentParser()
+parser.add_argument("--resume", type=int, default=None, metavar="STEPS")
+args = parser.parse_args()
+
+RESUME = args.resume is not None
+RESUME_STEPS = args.resume
 
 if RESUME:
     path = f"episodes/doubleword_seed{SEED}_{RESUME_STEPS}steps.json"
@@ -41,7 +47,7 @@ if RESUME:
     print(f"Resumed episode from {path} ({episode.steps_used} steps) and conversation from {messages_path}", flush=True)
 else:
     env = generate_environment(EnvConfig(
-        n=5, k=100.0, p=0.5, edge_prob=0.4, max_parents=2, max_iv_parents=2,
+        n=5, k=400.0, p=0.7, edge_prob=0.4, max_parents=2, max_iv_parents=2,
         coef_range=3.0, seed=SEED, drift=True,
     ))
 

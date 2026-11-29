@@ -5,7 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from experiment import EnvConfig, generate_environment, Episode
 from visualize import draw
 
-DEFAULT_SEED = 99  # 599 is a good one
+DEFAULT_SEED = 188  # 599 is a good one
 P = 0.5  # probability any given variable is intervenable
 
 if (len(sys.argv) > 1):
@@ -14,7 +14,7 @@ else:
     seed = DEFAULT_SEED
 
 
-example = EnvConfig(n=5, k=10.0, p=P, edge_prob=0.4, max_parents=2, max_iv_parents=2, coef_range=3.0, seed=seed, drift=True)
+example = EnvConfig(n=5, k=400.0, p=0.70, edge_prob=0.4, max_parents=2, max_iv_parents=2, coef_range=3.0, seed=seed, drift=True)
 ex_env = generate_environment(example)
 
 draw(ex_env, "outputs/ex_env.png")

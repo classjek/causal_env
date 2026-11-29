@@ -3,10 +3,12 @@ from experiment import Episode
 from query import ObservationalQuery, VariableInterventionQuery, CounterfactualQuery, AffectsQuery
 
 
-_HISTORY_TOL = 1e-6  # absorbs floating-point rounding noise in recorded real history --
-# exact equality is too strict once non-round intervention values accumulate rounding
-# error over many real (float64) arithmetic steps; z3's Real is exact rational, so even
-# tiny float noise can flip a strict == to unsat.
+_ROUND_TO = 9  # recorded history is rounded to this many decimal places before use, to
+# absorb float64 rounding noise from the real (non-exact) arithmetic that produced it --
+# coarse enough to swallow that noise, far finer than anything we actually distinguish
+# between. Keeps history-matching an exact equality (fast for z3) instead of a per-step
+# interval (which made every query far slower -- see git history for the discarded
+# alternative that loosened the constraint instead of the data).
 
 
 def _pairs(n: int) -> list[tuple[int, int]]:
@@ -31,7 +33,8 @@ def addTransitionConstraints(X1, X2, S_t, forced: dict, S_tp1, vr: float, n: int
     """One constraint per non-forced variable: its mechanism, evaluated at the real previous
     state, must reproduce what was actually observed. Forced variables are skipped entirely --
     their observed value came directly from the intervention, not the mechanism, so it carries
-    no information about that variable's coefficients."""
+    no information about that variable's coefficients. S_t/S_tp1 are expected already rounded
+    (see _ROUND_TO) so plain exact equality is safe and fast here."""
     constraints = []
     for i in range(n):
         if i in forced:
@@ -39,7 +42,7 @@ def addTransitionConstraints(X1, X2, S_t, forced: dict, S_tp1, vr: float, n: int
         g_i = _mechanism_expr(X1, X2, i, n, self_val=S_t[i], other_vals=S_tp1)
         raw = S_t[i] + g_i
         clipped = If(raw < -vr, -vr, If(raw > vr, vr, raw))
-        constraints.append(_answer_constraint(clipped, S_tp1[i], _HISTORY_TOL))
+        constraints.append(clipped == S_tp1[i])
     return constraints
 
 
@@ -66,8 +69,11 @@ def genAllConstraints(ep: Episode):
         allConstraints.append([X1[i][j] == 0 for i in range(n) for j in range(n) if not iv[j]])
         allConstraints.append([X2[i][p] == 0 for i in range(n) for p in pairs if not (iv[p[0]] or iv[p[1]])])
 
-    for t, (forced, state) in enumerate(ep.history):
-        prev_state = ep.env.start if t == 0 else ep.history[t - 1][1]
+    rounded_history = [(forced, tuple(round(v, _ROUND_TO) for v in state)) for forced, state in ep.history]
+    rounded_start = tuple(round(v, _ROUND_TO) for v in ep.env.start)
+
+    for t, (forced, state) in enumerate(rounded_history):
+        prev_state = rounded_start if t == 0 else rounded_history[t - 1][1]
         allConstraints.append(addTransitionConstraints(X1, X2, prev_state, forced, state, vr, n))
 
     return (X1, X2), allConstraints
@@ -245,7 +251,6 @@ def evalAffects(ep: Episode, query: AffectsQuery, claim: bool, timeout_ms: int |
     isn't in genAllConstraints, since the true topological order is unknown to the oracle."""
     n = ep.env.config.n
     (X1, X2), constraints = genAllConstraints(ep)
-
     edge = _direct_edge_possible(X1, X2, n, query.cause_variable, query.effect_variable)
 
     S = Solver()

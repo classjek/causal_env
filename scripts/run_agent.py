@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import argparse
 import time
 
 import numpy as np
@@ -23,14 +24,19 @@ MIN_STEPS = 70  # floor to keep oracle-check history from being too short to res
 MODEL = "claude-haiku-4-5"
 NUM_QUESTIONS_PER_TYPE = 5  # for the three sampled query types; Affects is exhaustive
 
-# If set, skip experimentation entirely and reuse a previously saved episode + real
-# conversation instead -- re-seeding the RNG with the same seed reproduces the exact same
-# questions, so this is for re-asking the same batch under a changed ask_structured (e.g.
-# to see if a prompt/schema fix changes the answers).
-RESUME = False  # set to True to skip experimentation and reuse a saved episode
-RESUME_STEPS = 116  # must match the saved episode's step count
+parser = argparse.ArgumentParser()
+parser.add_argument("seed", type=int, nargs="?", default=DEFAULT_SEED)
+# Default is a fresh run. Pass --resume STEPS to skip experimentation entirely and reuse a
+# previously saved episode + real conversation instead -- re-seeding the RNG with the same
+# seed reproduces the exact same questions, so this is for re-asking the same batch under a
+# changed ask_structured (e.g. to see if a prompt/schema fix changes the answers). STEPS must
+# match the saved episode's step count.
+parser.add_argument("--resume", type=int, default=None, metavar="STEPS")
+args = parser.parse_args()
 
-seed = int(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_SEED
+seed = args.seed
+RESUME = args.resume is not None
+RESUME_STEPS = args.resume
 
 if RESUME:
     path = f"episodes/seed{seed}_{RESUME_STEPS}steps.json"
