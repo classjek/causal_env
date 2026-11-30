@@ -90,6 +90,7 @@ def _build_tool(env: Environment) -> dict:
                 "properties": {
                     "interventions": {
                         "type": "array",
+                        "maxItems": env.config.n - 1,
                         "items": {
                             "type": "object",
                             "properties": {
@@ -98,7 +99,8 @@ def _build_tool(env: Environment) -> dict:
                             },
                             "required": ["variable", "value"],
                         },
-                        "description": "Zero or more (variable, value) pairs to force this step.",
+                        "description": "Zero or more (variable, value) pairs to force this step. "
+                                        "At least one variable must be left unforced each step.",
                     },
                 },
                 "required": ["interventions"],
@@ -116,7 +118,7 @@ def _result_observation(episode: Episode) -> str:
     return f"New state: {[float(v) for v in episode.state]}\nRemaining actions: {remaining}"
 
 
-def _parse_interventions(raw, intervenable: set[int]) -> dict[int, float]:
+def _parse_interventions(raw, intervenable: set[int], n: int) -> dict[int, float]:
     if not isinstance(raw, list):
         raise ValueError("interventions must be a list of {variable, value} objects")
     result: dict[int, float] = {}
@@ -127,6 +129,8 @@ def _parse_interventions(raw, intervenable: set[int]) -> dict[int, float]:
         if variable not in intervenable:
             raise ValueError(f"variable {variable} is not intervenable")
         result[int(variable)] = float(item["value"])
+    if len(result) >= n:
+        raise ValueError(f"cannot intervene on all {n} variables in the same step -- at least one must be left to evolve on its own")
     return result
 
 
@@ -181,7 +185,7 @@ def run_episode(
             call = calls[0]
             args = json.loads(call.function.arguments)
             try:
-                interventions = _parse_interventions(args.get("interventions"), intervenable)
+                interventions = _parse_interventions(args.get("interventions"), intervenable, env.config.n)
             except ValueError as e:
                 messages.append(message.model_dump())
                 messages.append({
