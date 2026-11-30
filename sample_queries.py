@@ -110,6 +110,8 @@ def sample_counterfactual(ep: Episode, rng: np.random.Generator) -> tuple[Counte
 
     final_forced = ep.history[step_ + depth][0]
     remaining = [i for i in range(n) if i not in final_forced]
+    if not remaining:
+        return None  # the real action at the final step forced every variable -- no valid target
 
     for _ in range(_MAX_RESAMPLE_ATTEMPTS):
         count = _decaying_count(n-1, rng)  # number of variables to intervene on instead, weighted toward 1

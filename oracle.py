@@ -54,6 +54,12 @@ def genAllConstraints(ep: Episode):
     allConstraints = [
         [And(-cr <= X1[i][j], X1[i][j] <= cr) for i in range(n) for j in range(n)],
         [And(-cr <= X2[i][p], X2[i][p] <= cr) for i in range(n) for p in pairs],
+        # The real generator never lets variable i's own previous value be a factor in its
+        # own equation (sources/trigger_pool are always drawn from order[:pos], excluding i)
+        # -- only the fixed, separate "+ previous value" persistence does that. Zero out
+        # every coefficient that would multiply by variable i's own value within g_i.
+        [X1[i][i] == 0 for i in range(n)],
+        [X2[i][p] == 0 for i in range(n) for p in pairs if i in p],
     ]
 
     # drift=False requires every term to include at least one intervenable variable;
