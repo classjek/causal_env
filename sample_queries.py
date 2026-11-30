@@ -24,6 +24,8 @@ _MAX_RESAMPLE_ATTEMPTS = 50
 def _iv_biased_subset(n: int, intervenable: tuple[bool, ...], count: int, rng: np.random.Generator,
                        exclude: set[int] = frozenset()) -> list[int]:
     pool = [i for i in range(n) if i not in exclude]
+    if not pool:
+        return []
     count = min(count, len(pool))
     weights = np.array([IV_WEIGHT if intervenable[i] else 1.0 for i in pool], dtype=float)
     weights /= weights.sum()

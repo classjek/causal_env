@@ -40,7 +40,29 @@ def addTransitionConstraints(X1, X2, S_t, forced: dict, S_tp1, vr: float, n: int
     return constraints
 
 
-def genAllConstraints(ep: Episode):
+def _parent_cardinality_constraints(X1, X2, n: int, pairs, max_parents_cap: int):
+    """EXPERIMENTAL, opt-in only: caps how many distinct other variables can appear
+    (via any term, single or paired) in each variable's own equation. Approximates the real
+    generator's max_parents cap, which the solver doesn't otherwise know about and which lets
+    it use far more simultaneous parents than any real equation ever has. One boolean
+    indicator per (equation, candidate-parent) pair; a plain integer sum of indicators (no
+    need for z3's pseudo-boolean PbLe here, this is small and linear)."""
+    constraints = []
+    for i in range(n):
+        indicators = []
+        for j in range(n):
+            if j == i:
+                continue
+            involved = [X1[i][j] != 0]
+            involved += [X2[i][p] != 0 for p in pairs if j in p and i not in p]
+            b = Bool(f"parent_{i}_{j}")
+            constraints.append(b == Or(*involved))
+            indicators.append(b)
+        constraints.append(Sum([If(b, 1, 0) for b in indicators]) <= max_parents_cap)
+    return constraints
+
+
+def genAllConstraints(ep: Episode, max_parents_cap: int | None = None):
     env = ep.env
     n = env.config.n
     cr = env.config.coef_range
@@ -68,6 +90,9 @@ def genAllConstraints(ep: Episode):
         iv = env.intervenable
         allConstraints.append([X1[i][j] == 0 for i in range(n) for j in range(n) if not iv[j]])
         allConstraints.append([X2[i][p] == 0 for i in range(n) for p in pairs if not (iv[p[0]] or iv[p[1]])])
+
+    if max_parents_cap is not None:
+        allConstraints.append(_parent_cardinality_constraints(X1, X2, n, pairs, max_parents_cap))
 
     for t, (forced, state) in enumerate(ep.history):
         prev_state = ep.env.start if t == 0 else ep.history[t - 1][1]
@@ -119,14 +144,14 @@ def _check(S: Solver, timeout_ms: int | None) -> bool | None:
     return result == sat
 
 
-def evalObservational(ep: Episode, query: ObservationalQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0) -> bool | None:
+def evalObservational(ep: Episode, query: ObservationalQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0, max_parents_cap: int | None = None) -> bool | None:
     """Pure observation, with the previous state itself unknown (not given, not forced):
     find out whether some previous state and some coefficients (consistent with real
     history) can make every observed variable land on its given value, and the target land
     on `answer`, all through each variable's own real equation."""
     n = ep.env.config.n
     vr = Fraction(ep.env.config.k)
-    (X1, X2), constraints = genAllConstraints(ep)
+    (X1, X2), constraints = genAllConstraints(ep, max_parents_cap)
 
     observed = dict(query.observed)
     target = query.target_variable
@@ -153,10 +178,10 @@ def evalObservational(ep: Episode, query: ObservationalQuery, answer: float, tim
     return _check(S, timeout_ms)
 
 
-def evalVariableIntervention(ep: Episode, query: VariableInterventionQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0) -> bool | None:
+def evalVariableIntervention(ep: Episode, query: VariableInterventionQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0, max_parents_cap: int | None = None) -> bool | None:
     n = ep.env.config.n
     vr = Fraction(ep.env.config.k)
-    (X1, X2), constraints = genAllConstraints(ep)
+    (X1, X2), constraints = genAllConstraints(ep, max_parents_cap)
 
     S_t = query.state
     forced = dict(query.interventions)
@@ -185,7 +210,7 @@ def evalVariableIntervention(ep: Episode, query: VariableInterventionQuery, answ
     return _check(S, timeout_ms)
 
 
-def evalCounterfactual(ep: Episode, query: CounterfactualQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0) -> bool | None:
+def evalCounterfactual(ep: Episode, query: CounterfactualQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0, max_parents_cap: int | None = None) -> bool | None:
     """At query.step, replace what was really forced with query.interventions; keep every
     later step's real forcing unchanged ("all else the same"); replay forward step_depth
     steps under the same coefficients the real full history (including steps after `step`)
@@ -193,7 +218,7 @@ def evalCounterfactual(ep: Episode, query: CounterfactualQuery, answer: float, t
     since the later steps' real actions are what gets reused."""
     n = ep.env.config.n
     vr = Fraction(ep.env.config.k)
-    (X1, X2), constraints = genAllConstraints(ep)
+    (X1, X2), constraints = genAllConstraints(ep, max_parents_cap)
 
     step = query.step
     depth = query.step_depth

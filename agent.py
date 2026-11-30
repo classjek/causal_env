@@ -34,7 +34,7 @@ def _system_prompt(env: Environment, min_steps: int = 0) -> str:
 
 Each variable's new value is its old value plus a sum of terms, each a constant times one or two other variables multiplied together.
 
-You can directly set the value of these variables: {intervenable}. Each step, choose any subset of them -- zero, some, or all -- and set each to any real number you like (values outside [-{k}, {k}] are clipped to that range). Any variable you don't set this step, including an intervenable one you chose not to touch, still evolves on its own according to a hidden rule -- it is not guaranteed to stay the same just because you left it alone.
+You can directly set the value of these variables: {intervenable}. Each step, choose any subset of them and set each to any real number you like (values outside [-{k}, {k}] are clipped to that range) -- but at least one variable overall must be left unset each step. Any variable you don't set this step, including an intervenable one you chose not to touch, still evolves on its own according to a hidden rule -- it is not guaranteed to stay the same just because you left it alone.
 
 The world is stateful — your actions accumulate and there's no reset. Plan accordingly.
 
@@ -50,7 +50,7 @@ You have a limited number of steps; remaining count is shown each turn. Use them
 When you're done, you will be asked a series of questions based on Pearl's Causal Hierarchy, covering observation, intervention, and counterfactual reasoning."""
 
     if not env.config.drift:
-        prompt += "\n\nIf you ever set every variable you can set to 0 at the same time, the state will stay exactly the same forever after, no matter what you do next."
+        prompt += "\n\nIf you ever set every variable you can set to 0 at the same time, the state will stay exactly the same for as long as you keep leaving those variables at 0 -- it starts changing again as soon as you set any of them away from 0."
 
     return prompt
 
@@ -183,8 +183,8 @@ def run_episode(
                 return episode, messages  # agent chose to stop experimenting early
 
             call = calls[0]
-            args = json.loads(call.function.arguments)
             try:
+                args = json.loads(call.function.arguments)
                 interventions = _parse_interventions(args.get("interventions"), intervenable, env.config.n)
             except ValueError as e:
                 messages.append(message.model_dump())

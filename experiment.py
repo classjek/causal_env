@@ -44,7 +44,15 @@ def generate_environment(config: EnvConfig) -> Environment:
     order = tuple(int(v) for v in rng.permutation(c.n))
 
     # Which variables are intervenable: decided once per environment, independently.
+    # Redrawn if it comes back empty, but only when drift=False -- there, every term
+    # needs an intervenable trigger, so zero intervenable variables means zero terms
+    # anywhere and the whole environment freezes forever. Under drift=True, mechanisms
+    # don't need a trigger at all, so the environment still evolves normally even with
+    # no intervenable variables -- the agent just can't experiment, only observe, which
+    # is a legitimate (if limited) episode, not a wasted one.
     intervenable = tuple(bool(rng.random() < c.p) for _ in range(c.n))
+    while not c.drift and not any(intervenable):
+        intervenable = tuple(bool(rng.random() < c.p) for _ in range(c.n))
 
     mechanisms: list[tuple[Term, ...]] = [()] * c.n
     for pos, i in enumerate(order):
