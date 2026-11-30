@@ -37,6 +37,15 @@ def _uniform_subset(n: int, count: int, rng: np.random.Generator, exclude: set[i
     return [int(i) for i in rng.choice(pool, size=count, replace=False)]
 
 
+def _never_changed(ep: Episode) -> set[int]:
+    """Indices that are exactly constant across env.start and every real history state --
+    forcing one of these to a different value is unconstrained by any real evidence, since
+    its true coefficient was never isolated from the one value it was always multiplied by."""
+    n = ep.env.config.n
+    all_states = [ep.env.start] + [s for _, s in ep.history]
+    return {i for i in range(n) if len({s[i] for s in all_states}) == 1}
+
+
 def _decaying_count(max_count: int, rng: np.random.Generator, decay: float = 0.5) -> int:
     """How many variables to touch: mostly 1, geometrically less likely for each additional
     one, up to max_count."""
@@ -71,10 +80,11 @@ def sample_variable_intervention(ep: Episode, rng: np.random.Generator) -> tuple
     all, so no intervention could ever change it."""
     env = ep.env
     n, k = env.config.n, env.config.k
+    never_changed = _never_changed(ep)  # excluded from forced_idx -- see _never_changed's docstring
 
     for _ in range(_MAX_RESAMPLE_ATTEMPTS):
         count = _decaying_count(n-1, rng) # number of variables to intervene on, weighted toward 1
-        forced_idx = _iv_biased_subset(n, env.intervenable, count, rng) # indices of variables to intervene on, biased toward intervenable ones
+        forced_idx = _iv_biased_subset(n, env.intervenable, count, rng, exclude=never_changed) # indices of variables to intervene on, biased toward intervenable ones
         target = _uniform_subset(n, 1, rng, exclude=set(forced_idx))[0] # variable whose value we will try to predict, not intervened on
         if any(graph_distance(env, i, target) is not None for i in forced_idx):
             break
@@ -113,9 +123,11 @@ def sample_counterfactual(ep: Episode, rng: np.random.Generator) -> tuple[Counte
     if not remaining:
         return None  # the real action at the final step forced every variable -- no valid target
 
+    never_changed = _never_changed(ep)  # excluded from forced_idx -- see _never_changed's docstring
+
     for _ in range(_MAX_RESAMPLE_ATTEMPTS):
         count = _decaying_count(n-1, rng)  # number of variables to intervene on instead, weighted toward 1
-        forced_idx = _iv_biased_subset(n, env.intervenable, count, rng)  # indices of variables to intervene on, biased toward intervenable ones
+        forced_idx = _iv_biased_subset(n, env.intervenable, count, rng, exclude=never_changed)  # indices of variables to intervene on, biased toward intervenable ones
         target = int(rng.choice(remaining))  # variable whose value we will try to predict, not forced at the final step
         if any(graph_distance(env, i, target) is not None for i in forced_idx):
             break
