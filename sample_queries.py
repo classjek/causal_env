@@ -65,14 +65,26 @@ def sample_observational(ep: Episode, rng: np.random.Generator) -> tuple[Observa
     count = n-1 # observing all other variables is the only way to get a fully-determined observational query
     observed_idx = _uniform_subset(n, count, rng, exclude={target})  # indices of variables we observe, plain uniform
 
-    # Fraction-wrapped so simulate_intervention's arithmetic stays exact throughout --
-    # mixing Fraction coefficients with a plain float state would silently fall back to
-    # float arithmetic partway through.
-    random_prev = tuple(Fraction(rng.uniform(-k, k)) for _ in range(n))
+    # Previous state: half the time a real point from the episode's own trajectory, half the
+    # time a freshly drawn synthetic point -- lets later analysis check whether grounding it
+    # in real history changes anything. Fraction-wrapped so simulate_intervention's arithmetic
+    # stays exact throughout -- mixing Fraction coefficients with a plain float state would
+    # silently fall back to float arithmetic partway through.
+    if rng.random() < 0.5:
+        states = [env.start] + [s for _, s in ep.history]
+        random_prev = states[int(rng.integers(len(states)))]
+        source = "real"
+    else:
+        random_prev = tuple(Fraction(rng.uniform(-k, k)) for _ in range(n))
+        source = "synthetic"
     real_next = simulate_intervention(env, random_prev, {})
 
     observed = tuple((i, float(real_next[i])) for i in observed_idx)
-    query = ObservationalQuery(observed=observed, target_variable=target)
+    target_prev_frac = random_prev[target]
+    query = ObservationalQuery(
+        observed=observed, target_variable=target,
+        target_previous=(target_prev_frac.numerator, target_prev_frac.denominator), source=source,
+    )
     return query, float(real_next[target])
 
 

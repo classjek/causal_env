@@ -145,10 +145,13 @@ def _check(S: Solver, timeout_ms: int | None) -> bool | None:
 
 
 def evalObservational(ep: Episode, query: ObservationalQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0, max_parents_cap: int | None = None) -> bool | None:
-    """Pure observation, with the previous state itself unknown (not given, not forced):
-    find out whether some previous state and some coefficients (consistent with real
-    history) can make every observed variable land on its given value, and the target land
-    on `answer`, all through each variable's own real equation."""
+    """Observation with most of the previous state unknown (not given, not forced) -- except
+    the target variable's own previous value, which the query discloses directly (otherwise
+    it's a free parameter no other equation constrains, and the question has no determined
+    answer even with the true mechanisms known exactly). Find out whether some previous state
+    and some coefficients (consistent with real history) can make every observed variable
+    land on its given value, the target's own previous value match what was disclosed, and
+    the target land on `answer`, all through each variable's own real equation."""
     n = ep.env.config.n
     vr = Fraction(ep.env.config.k)
     (X1, X2), constraints = genAllConstraints(ep, max_parents_cap)
@@ -160,6 +163,7 @@ def evalObservational(ep: Episode, query: ObservationalQuery, answer: float, tim
     new = [Real(f"obs_new_{i}") for i in range(n)]
 
     answer_constraints = [And(-vr <= prev[i], prev[i] <= vr) for i in range(n)]
+    answer_constraints.append(prev[target] == Fraction(*query.target_previous))
     for i in range(n):
         g_i = _mechanism_expr(X1, X2, i, n, self_val=prev[i], other_vals=new)
         raw = prev[i] + g_i

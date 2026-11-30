@@ -116,6 +116,8 @@ def _query_from_dict(d: dict):
             fields[key] = tuple(tuple(pair) for pair in fields[key])
     if "state" in fields:
         fields["state"] = tuple(fields["state"])
+    if "target_previous" in fields:
+        fields["target_previous"] = tuple(fields["target_previous"])
     return cls(**fields)
 
 

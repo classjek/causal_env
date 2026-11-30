@@ -7,11 +7,19 @@ from experiment import Environment
 class ObservationalQuery:
     observed: tuple[tuple[int, float], ...]  # (variable, resulting value) pairs; previous state not given
     target_variable: int
+    # Target's own previous value, disclosed so the answer is determined -- stored as an exact
+    # (numerator, denominator) pair, not a float, so the oracle can constrain against it exactly
+    # rather than against a float64-rounded approximation (which would make even the true
+    # answer look inconsistent under strict equality).
+    target_previous: tuple[int, int]
+    source: str  # "real" (previous state drawn from the real trajectory) or "synthetic" (freshly drawn)
     witnessed: bool = False
 
     def __str__(self) -> str:
         obs = ", ".join(f"variable {v} is {x}" for v, x in self.observed)
-        return f"Given that {obs}, what would you expect variable {self.target_variable} to be?"
+        target_previous = self.target_previous[0] / self.target_previous[1]
+        return (f"Given that variable {self.target_variable} was {target_previous} one step ago, "
+                f"and that {obs}, what would you expect variable {self.target_variable} to be now?")
 
 
 @dataclass(frozen=True)
