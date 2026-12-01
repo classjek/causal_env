@@ -134,10 +134,10 @@ def genAllConstraints(ep: Episode, max_parents_cap: int | None = None, acyclic: 
     return (X1, X2), allConstraints
 
 
-def enum_models(ep: Episode, num_m: int):
+def enum_models(ep: Episode, num_m: int, acyclic: bool = True):
     n = ep.env.config.n
     pairs = _pairs(n)
-    (X1, X2), constraints = genAllConstraints(ep)
+    (X1, X2), constraints = genAllConstraints(ep, acyclic=acyclic)
 
     s = Solver()
     for group in constraints:
@@ -204,7 +204,7 @@ def evalObservational(ep: Episode, query: ObservationalQuery, answer: float, tim
         answer_constraints.append(clipped == new[i])
 
     for idx, val in observed.items():
-        answer_constraints.append(new[idx] == Fraction(val))
+        answer_constraints.append(new[idx] == Fraction(*val))
 
     S = Solver()
     for group in constraints:

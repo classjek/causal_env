@@ -79,7 +79,11 @@ def sample_observational(ep: Episode, rng: np.random.Generator) -> tuple[Observa
         source = "synthetic"
     real_next = simulate_intervention(env, random_prev, {})
 
-    observed = tuple((i, float(real_next[i])) for i in observed_idx)
+    # Exact (numerator, denominator) pairs, not lossy floats -- same reasoning as
+    # target_previous below: the oracle enforces these with strict equality, and a
+    # float64-rounded value can make even the true answer look inconsistent once the
+    # history has pinned the coefficients to a single exact model with no slack left.
+    observed = tuple((i, (real_next[i].numerator, real_next[i].denominator)) for i in observed_idx)
     target_prev_frac = random_prev[target]
     query = ObservationalQuery(
         observed=observed, target_variable=target,

@@ -5,7 +5,9 @@ from experiment import Environment
 
 @dataclass(frozen=True)
 class ObservationalQuery:
-    observed: tuple[tuple[int, float], ...]  # (variable, resulting value) pairs; previous state not given
+    # (variable, (numerator, denominator)) pairs; resulting value, previous state not given.
+    # Exact fraction, not a float, for the same reason as target_previous below.
+    observed: tuple[tuple[int, tuple[int, int]], ...]
     target_variable: int
     # Target's own previous value, disclosed so the answer is determined -- stored as an exact
     # (numerator, denominator) pair, not a float, so the oracle can constrain against it exactly
@@ -16,7 +18,7 @@ class ObservationalQuery:
     witnessed: bool = False
 
     def __str__(self) -> str:
-        obs = ", ".join(f"variable {v} is {x}" for v, x in self.observed)
+        obs = ", ".join(f"variable {v} is {num / den}" for v, (num, den) in self.observed)
         target_previous = self.target_previous[0] / self.target_previous[1]
         return (f"Given that variable {self.target_variable} was {target_previous} one step ago, "
                 f"and that {obs}, what would you expect variable {self.target_variable} to be now?")
@@ -151,9 +153,12 @@ def _input_bool(prompt: str) -> bool:
 
 
 def build_observational_query() -> ObservationalQuery:
-    observed = _input_pairs("Observed (idx:value, comma-separated): ")
+    raw = _input_pairs("Observed (idx:value, comma-separated): ")
+    observed = tuple((i, x.as_integer_ratio()) for i, x in raw)
     target_variable = int(input("Target variable index: "))
-    return ObservationalQuery(observed, target_variable)
+    target_prev = float(input("Target variable's previous value: ")).as_integer_ratio()
+    source = input("Source (real/synthetic): ").strip() or "synthetic"
+    return ObservationalQuery(observed, target_variable, target_prev, source)
 
 
 def build_variable_intervention_query() -> VariableInterventionQuery:

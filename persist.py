@@ -111,9 +111,17 @@ def _query_to_dict(query) -> dict:
 def _query_from_dict(d: dict):
     cls = _QUERY_TYPES[d["type"]]
     fields = dict(d["fields"])
-    for key in ("observed", "interventions"):
-        if key in fields:
-            fields[key] = tuple(tuple(pair) for pair in fields[key])
+    if "observed" in fields:
+        # Backward compatible with results saved before `observed` switched from a lossy
+        # float to an exact (numerator, denominator) pair: old records store a plain number
+        # here, new ones store a 2-element pair -- detect which and normalize to a pair
+        # either way, so old saved data still loads instead of crashing.
+        fields["observed"] = tuple(
+            (i, tuple(val) if isinstance(val, (list, tuple)) else float(val).as_integer_ratio())
+            for i, val in fields["observed"]
+        )
+    if "interventions" in fields:
+        fields["interventions"] = tuple(tuple(pair) for pair in fields["interventions"])
     if "state" in fields:
         fields["state"] = tuple(fields["state"])
     if "target_previous" in fields:
