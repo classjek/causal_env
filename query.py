@@ -44,7 +44,8 @@ class CounterfactualQuery:
     def __str__(self) -> str:
         forced = ", ".join(f"variable {v} to {x}" for v, x in self.interventions)
         return (f"At step {self.step}, if you had forced {forced} instead of what you actually did "
-                f"-- with every action you took at every other step staying exactly as it really happened -- "
+                f"-- with every action you took at every other step staying exactly as it really happened, "
+                f"and any other variable you also forced at step {self.step} keeping its real value -- "
                 f"what would variable {self.variable} have become {self.step_depth} step(s) later?")
 
 

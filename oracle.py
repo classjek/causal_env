@@ -62,7 +62,32 @@ def _parent_cardinality_constraints(X1, X2, n: int, pairs, max_parents_cap: int)
     return constraints
 
 
-def genAllConstraints(ep: Episode, max_parents_cap: int | None = None):
+def _acyclicity_constraints(X1, X2, n: int, pairs):
+    """EXPERIMENTAL, opt-in only: one integer rank per variable; any nonzero coefficient
+    requires the variable(s) it reads from to have a strictly lower rank than the variable
+    it updates. Blocks the solver from choosing a hypothesis where two variables' same-step
+    values depend on each other (directly or through a chain) -- a cycle real environments
+    can never have (mechanisms always read already-updated EARLIER variables, by
+    construction), but which otherwise lets z3 pick an answer out of an underdetermined loop
+    rather than being genuinely constrained. Self-involving coefficients are already zeroed
+    unconditionally elsewhere, so every live coefficient here already has a reader different
+    from i -- no self-exemption logic is needed."""
+    rank = [Int(f"rank_{i}") for i in range(n)]
+    constraints = []
+    for i in range(n):
+        for j in range(n):
+            if j == i:
+                continue
+            constraints.append(Implies(X1[i][j] != 0, rank[j] < rank[i]))
+        for p in pairs:
+            if i in p:
+                continue
+            a, b = p
+            constraints.append(Implies(X2[i][p] != 0, And(rank[a] < rank[i], rank[b] < rank[i])))
+    return constraints
+
+
+def genAllConstraints(ep: Episode, max_parents_cap: int | None = None, acyclic: bool = False):
     env = ep.env
     n = env.config.n
     cr = env.config.coef_range
@@ -84,15 +109,23 @@ def genAllConstraints(ep: Episode, max_parents_cap: int | None = None):
         [X2[i][p] == 0 for i in range(n) for p in pairs if i in p],
     ]
 
-    # drift=False requires every term to include at least one intervenable variable;
-    # bake that into the hypothesis space by zeroing any coefficient that would violate it.
-    if not env.config.drift:
+    if env.config.drift:
+        # drift=True: the generator only ever produces plain single-variable terms
+        # (coef * source), never a variable-pair term -- zero out every X2 coefficient so
+        # the oracle can't invent pair terms the true generator structurally never has.
+        allConstraints.append([X2[i][p] == 0 for i in range(n) for p in pairs])
+    else:
+        # drift=False requires every term to include at least one intervenable variable;
+        # bake that into the hypothesis space by zeroing any coefficient that would violate it.
         iv = env.intervenable
         allConstraints.append([X1[i][j] == 0 for i in range(n) for j in range(n) if not iv[j]])
         allConstraints.append([X2[i][p] == 0 for i in range(n) for p in pairs if not (iv[p[0]] or iv[p[1]])])
 
     if max_parents_cap is not None:
         allConstraints.append(_parent_cardinality_constraints(X1, X2, n, pairs, max_parents_cap))
+
+    if acyclic:
+        allConstraints.append(_acyclicity_constraints(X1, X2, n, pairs))
 
     for t, (forced, state) in enumerate(ep.history):
         prev_state = ep.env.start if t == 0 else ep.history[t - 1][1]
@@ -144,7 +177,7 @@ def _check(S: Solver, timeout_ms: int | None) -> bool | None:
     return result == sat
 
 
-def evalObservational(ep: Episode, query: ObservationalQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0, max_parents_cap: int | None = None) -> bool | None:
+def evalObservational(ep: Episode, query: ObservationalQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0, max_parents_cap: int | None = None, acyclic: bool = False) -> bool | None:
     """Observation with most of the previous state unknown (not given, not forced) -- except
     the target variable's own previous value, which the query discloses directly (otherwise
     it's a free parameter no other equation constrains, and the question has no determined
@@ -154,7 +187,7 @@ def evalObservational(ep: Episode, query: ObservationalQuery, answer: float, tim
     the target land on `answer`, all through each variable's own real equation."""
     n = ep.env.config.n
     vr = Fraction(ep.env.config.k)
-    (X1, X2), constraints = genAllConstraints(ep, max_parents_cap)
+    (X1, X2), constraints = genAllConstraints(ep, max_parents_cap, acyclic)
 
     observed = dict(query.observed)
     target = query.target_variable
@@ -182,10 +215,10 @@ def evalObservational(ep: Episode, query: ObservationalQuery, answer: float, tim
     return _check(S, timeout_ms)
 
 
-def evalVariableIntervention(ep: Episode, query: VariableInterventionQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0, max_parents_cap: int | None = None) -> bool | None:
+def evalVariableIntervention(ep: Episode, query: VariableInterventionQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0, max_parents_cap: int | None = None, acyclic: bool = False) -> bool | None:
     n = ep.env.config.n
     vr = Fraction(ep.env.config.k)
-    (X1, X2), constraints = genAllConstraints(ep, max_parents_cap)
+    (X1, X2), constraints = genAllConstraints(ep, max_parents_cap, acyclic)
 
     S_t = query.state
     forced = dict(query.interventions)
@@ -214,15 +247,17 @@ def evalVariableIntervention(ep: Episode, query: VariableInterventionQuery, answ
     return _check(S, timeout_ms)
 
 
-def evalCounterfactual(ep: Episode, query: CounterfactualQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0, max_parents_cap: int | None = None) -> bool | None:
-    """At query.step, replace what was really forced with query.interventions; keep every
-    later step's real forcing unchanged ("all else the same"); replay forward step_depth
-    steps under the same coefficients the real full history (including steps after `step`)
-    already constrains. Needs the episode to have really reached step + step_depth already,
-    since the later steps' real actions are what gets reused."""
+def evalCounterfactual(ep: Episode, query: CounterfactualQuery, answer: float, timeout_ms: int | None = None, eps: float = 0.0, max_parents_cap: int | None = None, acyclic: bool = False) -> bool | None:
+    """At query.step, merge query.interventions into what was really forced: named variables
+    take the hypothetical value, any other variable really forced at that step keeps its real
+    value instead of reverting to evolving on its own. Keep every later step's real forcing
+    unchanged ("all else the same"); replay forward step_depth steps under the same
+    coefficients the real full history (including steps after `step`) already constrains.
+    Needs the episode to have really reached step + step_depth already, since the later
+    steps' real actions are what gets reused."""
     n = ep.env.config.n
     vr = Fraction(ep.env.config.k)
-    (X1, X2), constraints = genAllConstraints(ep, max_parents_cap)
+    (X1, X2), constraints = genAllConstraints(ep, max_parents_cap, acyclic)
 
     step = query.step
     depth = query.step_depth
@@ -235,7 +270,7 @@ def evalCounterfactual(ep: Episode, query: CounterfactualQuery, answer: float, t
     prev = pre_state
     final = prev
     for k in range(depth + 1):
-        forced = dict(query.interventions) if k == 0 else ep.history[step + k][0]
+        forced = {**ep.history[step][0], **dict(query.interventions)} if k == 0 else ep.history[step + k][0]
         new = [Real(f"cf_{step}_{k}_{i}") for i in range(n)]
         for i in range(n):
             if i in forced:

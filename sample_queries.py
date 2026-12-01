@@ -138,11 +138,15 @@ def sample_counterfactual(ep: Episode, rng: np.random.Generator) -> tuple[Counte
         return None  # the real action at the final step forced every variable -- no valid target
 
     never_changed = _never_changed(ep)  # excluded from forced_idx -- see _never_changed's docstring
+    real_forced_at_step = ep.history[step_][0]  # kept at their real values for anything not named below
 
     for _ in range(_MAX_RESAMPLE_ATTEMPTS):
         count = _decaying_count(n-1, rng)  # number of variables to intervene on instead, weighted toward 1
         forced_idx = _iv_biased_subset(n, env.intervenable, count, rng, exclude=never_changed)  # indices of variables to intervene on, biased toward intervenable ones
         target = int(rng.choice(remaining))  # variable whose value we will try to predict, not forced at the final step
+        merged_size = len(set(real_forced_at_step) | set(forced_idx))
+        if merged_size > n - 1:
+            continue  # merging with the real step's own forced variables would force everything
         if any(graph_distance(env, i, target) is not None for i in forced_idx):
             break
     else:
@@ -153,7 +157,10 @@ def sample_counterfactual(ep: Episode, rng: np.random.Generator) -> tuple[Counte
     pre_state = env.start if step_ == 0 else ep.history[step_ - 1][1]
     prev = pre_state
     for d in range(depth + 1):
-        action = forced if d == 0 else ep.history[step_ + d][0]
+        # At the hypothetically-changed step, merge rather than replace: only the named
+        # variables change, any other variable really forced at that step keeps its real
+        # value instead of silently reverting to evolving on its own.
+        action = {**real_forced_at_step, **forced} if d == 0 else ep.history[step_ + d][0]
         prev = simulate_intervention(env, prev, action)
     true_value = float(prev[target])
 
